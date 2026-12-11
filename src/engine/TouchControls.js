@@ -13,7 +13,7 @@ export function isTouchDevice() {
 }
 
 export class TouchControls {
-  constructor(hudRoot, canvas, { onToggleView, onCycleSky, onGoHome }) {
+  constructor(hudRoot, canvas, { onToggleSound, onCycleSky, onGoHome }) {
     this.hudRoot = hudRoot;
     this.canvas = canvas;
     this.enabled = isTouchDevice();
@@ -33,12 +33,12 @@ export class TouchControls {
     this._canvasTouches = new Map();
     this._lastPinchDist = null;
 
-    this._buildUI({ onToggleView, onCycleSky, onGoHome });
+    this._buildUI({ onToggleSound, onCycleSky, onGoHome });
     this._bindCanvasGestures();
     this._syncVisibility();
   }
 
-  _buildUI({ onToggleView, onCycleSky, onGoHome }) {
+  _buildUI({ onToggleSound, onCycleSky, onGoHome }) {
     this.layer = document.createElement('div');
     this.layer.className = 'touch-layer';
     this.layer.innerHTML = `
@@ -48,8 +48,8 @@ export class TouchControls {
         </div>
       </div>
       <div class="touch-actions">
+        <button class="touch-fab" id="touch-sound" aria-label="Toggle Sound">🔊</button>
         <button class="touch-fab" id="touch-sky" aria-label="Cycle Sky">🌅</button>
-        <button class="touch-fab" id="touch-view" aria-label="Toggle Bird's-Eye">👁️</button>
         <button class="touch-fab" id="touch-home" aria-label="Origin">⛪</button>
       </div>
     `;
@@ -57,14 +57,15 @@ export class TouchControls {
 
     this.stickZone = this.layer.querySelector('#touch-stick-zone');
     this.stickKnob = this.layer.querySelector('#touch-stick-knob');
+    this.soundBtn = this.layer.querySelector('#touch-sound');
 
+    this.soundBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (onToggleSound) onToggleSound();
+    });
     this.layer.querySelector('#touch-sky').addEventListener('click', (e) => {
       e.stopPropagation();
       if (onCycleSky) onCycleSky();
-    });
-    this.layer.querySelector('#touch-view').addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (onToggleView) onToggleView();
     });
     this.layer.querySelector('#touch-home').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -209,6 +210,12 @@ export class TouchControls {
     };
     this.canvas.addEventListener('touchend', endCanvasTouch, { passive: true });
     this.canvas.addEventListener('touchcancel', endCanvasTouch, { passive: true });
+  }
+
+  setSoundMuted(muted) {
+    if (this.soundBtn) {
+      this.soundBtn.textContent = muted ? '🔇' : '🔊';
+    }
   }
 
   setHiddenForGamepad(hidden) {

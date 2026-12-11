@@ -10,12 +10,13 @@ function formatClock(hour) {
 }
 
 export class WorldHUD {
-  constructor(rootEl, { lighting, store, streamer, cameraRig, onResetWorld }) {
+  constructor(rootEl, { lighting, store, streamer, cameraRig, sound, onResetWorld }) {
     this.root = rootEl;
     this.lighting = lighting;
     this.store = store;
     this.streamer = streamer;
     this.cameraRig = cameraRig;
+    this.sound = sound;
     this.onResetWorld = onResetWorld;
 
     this.studioOpen = false;
@@ -64,9 +65,10 @@ export class WorldHUD {
         </div>
 
         <div class="btn-row">
-          <button class="hud-btn" id="btn-atlas" title="Toggle World Atlas (M)">🗺️ World Atlas</button>
-          <button class="hud-btn" id="btn-studio" title="Toggle Lighting & Performance Studio">☀️ Lighting Studio</button>
-          <button class="hud-btn" id="btn-home" title="Glide back to Origin Abbey Commons">⛪ Origin</button>
+          <button class="hud-btn" id="btn-sound" title="Toggle World Sounds & Step Piano">🔊 Sound</button>
+          <button class="hud-btn" id="btn-atlas" title="Toggle World Atlas (M)">🗺️ Atlas</button>
+          <button class="hud-btn" id="btn-studio" title="Toggle Lighting & Performance Studio">☀️ Studio</button>
+          <button class="hud-btn" id="btn-home" title="Return to Origin Abbey Commons">⛪ Origin</button>
         </div>
 
         <div class="hud-panel studio-panel hidden" id="studio-panel">
@@ -103,6 +105,14 @@ export class WorldHUD {
             <span>Radiant Bloom</span>
             <input type="checkbox" id="chk-bloom" checked />
           </label>
+
+          <div class="control-group">
+            <div class="control-row">
+              <span>World & Step Piano Volume</span>
+              <span id="lbl-vol">72%</span>
+            </div>
+            <input type="range" id="rng-vol" min="0" max="1" step="0.02" value="0.72" />
+          </div>
 
           <div class="control-group">
             <div class="control-row"><span>Performance Preset</span></div>
@@ -152,10 +162,10 @@ export class WorldHUD {
       </div>
 
       <div class="hud-panel controls-hint" id="controls-hint">
-        <kbd>WASD</kbd> / Drag: Explore &nbsp;•&nbsp;
-        <kbd>Shift</kbd> Fast Glide &nbsp;•&nbsp;
-        <kbd>Q</kbd><kbd>E</kbd> / Right-Drag: Orbit &nbsp;•&nbsp;
-        <kbd>Space</kbd> Bird's-Eye &nbsp;•&nbsp;
+        <kbd>WASD</kbd> Walk (Step Piano) &nbsp;•&nbsp;
+        <kbd>Shift</kbd> Jog &nbsp;•&nbsp;
+        Drag / Dbl-Click: Look &nbsp;•&nbsp;
+        <kbd>Q</kbd><kbd>E</kbd> Turn &nbsp;•&nbsp;
         <kbd>M</kbd> World Atlas
       </div>
     `;
@@ -176,10 +186,13 @@ export class WorldHUD {
       rngRays: this.root.querySelector('#rng-rays'),
       lblRays: this.root.querySelector('#lbl-rays'),
       chkBloom: this.root.querySelector('#chk-bloom'),
+      rngVol: this.root.querySelector('#rng-vol'),
+      lblVol: this.root.querySelector('#lbl-vol'),
       studioPanel: this.root.querySelector('#studio-panel'),
       atlasPanel: this.root.querySelector('#atlas-panel'),
       atlasCanvas: this.root.querySelector('#atlas-canvas'),
       atlasSeed: this.root.querySelector('#atlas-seed'),
+      btnSound: this.root.querySelector('#btn-sound'),
       btnStudio: this.root.querySelector('#btn-studio'),
       btnAtlas: this.root.querySelector('#btn-atlas'),
       btnHome: this.root.querySelector('#btn-home'),
@@ -195,12 +208,16 @@ export class WorldHUD {
   }
 
   _bindEvents() {
+    this.el.btnSound.addEventListener('click', () => {
+      if (this.sound) this.sound.toggleMute();
+    });
+
     this.el.btnStudio.addEventListener('click', () => this.toggleStudio());
 
     this.el.btnAtlas.addEventListener('click', () => this.toggleAtlas());
 
     this.el.btnHome.addEventListener('click', () => {
-      this.cameraRig.glideTo(18, 20.5);
+      this.cameraRig.glideTo(18, 23.5);
     });
 
     window.addEventListener('keydown', (e) => {
@@ -245,6 +262,16 @@ export class WorldHUD {
 
     this.el.chkBloom.addEventListener('change', (e) => {
       this.lighting.bloomEnabled = e.target.checked;
+    });
+
+    this.el.rngVol.addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value);
+      this.el.lblVol.textContent = `${Math.round(v * 100)}%`;
+      if (this.sound) {
+        this.sound.unlock();
+        this.sound.setVolume(v);
+        if (v > 0 && this.sound.muted) this.sound.setMuted(false);
+      }
     });
 
     this.root.querySelectorAll('#quality-chips .chip').forEach((btn) => {
@@ -347,16 +374,21 @@ export class WorldHUD {
     this.el.chkCycle.checked = this.lighting.autoCycle;
   }
 
+  updateSoundStatus(muted) {
+    if (!this.el.btnSound) return;
+    this.el.btnSound.textContent = muted ? '🔇 Muted' : '🔊 Sound';
+    this.el.btnSound.classList.toggle('active', !muted);
+  }
+
   setGamepadStatus(connected, label) {
     this.el.controlsHint.classList.toggle('show-gamepad', connected);
     if (connected) {
       this.el.controlsHint.innerHTML = `
         <span class="xbox-pill">🎮 ${label || 'XBOX PAD'}</span>
-        <span class="xb xb-n">LS</span> Move &nbsp;•&nbsp;
-        <span class="xb xb-n">RS</span> Orbit/Tilt &nbsp;•&nbsp;
-        <span class="xb xb-n">LT</span>/<span class="xb xb-n">RT</span> Zoom &nbsp;•&nbsp;
-        <span class="xb xb-n">LB</span> Boost &nbsp;•&nbsp;
-        <span class="xb xb-a">A</span> Bird's-Eye &nbsp;•&nbsp;
+        <span class="xb xb-n">LS</span> Walk &nbsp;•&nbsp;
+        <span class="xb xb-n">RS</span> Look &nbsp;•&nbsp;
+        <span class="xb xb-n">LB</span> Jog &nbsp;•&nbsp;
+        <span class="xb xb-a">A</span> Sound &nbsp;•&nbsp;
         <span class="xb xb-n">RB</span>/<span class="xb xb-n">D-Pad</span> Sky & Rays &nbsp;•&nbsp;
         <span class="xb xb-x">X</span> Sun Cycle &nbsp;•&nbsp;
         <span class="xb xb-y">Y</span> Origin &nbsp;•&nbsp;
@@ -365,10 +397,10 @@ export class WorldHUD {
       `;
     } else {
       this.el.controlsHint.innerHTML = `
-        <kbd>WASD</kbd> / Drag: Explore &nbsp;•&nbsp;
-        <kbd>Shift</kbd> Fast Glide &nbsp;•&nbsp;
-        <kbd>Q</kbd><kbd>E</kbd> / Right-Drag: Orbit &nbsp;•&nbsp;
-        <kbd>Space</kbd> Bird's-Eye &nbsp;•&nbsp;
+        <kbd>WASD</kbd> Walk (Step Piano) &nbsp;•&nbsp;
+        <kbd>Shift</kbd> Jog &nbsp;•&nbsp;
+        Drag / Dbl-Click: Look &nbsp;•&nbsp;
+        <kbd>Q</kbd><kbd>E</kbd> Turn &nbsp;•&nbsp;
         <kbd>M</kbd> World Atlas
       `;
     }

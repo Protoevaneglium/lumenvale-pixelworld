@@ -1,6 +1,6 @@
 # Lumenvale — 2.5D Fantasy PixelWorld (Phase 1: World Building)
 
-[![Download Android APK](https://img.shields.io/badge/Android-Download_APK_(v0.1.0)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk)
+[![Download Android APK](https://img.shields.io/badge/Android-Download_APK_(v0.2.0)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk)
 
 **One-click Android APK Download:** 👉 **[Download lumenvale-debug.apk](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk)** (no cloning or building needed—tap on Android and install!)
 

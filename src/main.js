@@ -5,6 +5,7 @@ import { LightingSystem } from './engine/LightingSystem.js';
 import { CameraRig } from './engine/CameraRig.js';
 import { GamepadManager, XBOX } from './engine/GamepadManager.js';
 import { TouchControls, isTouchDevice } from './engine/TouchControls.js';
+import { SoundSystem } from './engine/SoundSystem.js';
 import { WorldStore } from './world/WorldStore.js';
 import { ChunkGenerator } from './world/ChunkGenerator.js';
 import { ChunkBuilder } from './world/ChunkBuilder.js';
@@ -29,12 +30,12 @@ async function bootstrap() {
   renderer.toneMappingExposure = 1.06;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-  // 2. Scene & 2.5D Diorama Perspective Camera (narrower FOV gives authentic HD-2D miniature charm!)
+  // 2. Scene & Eye-Level First-Person POV Camera
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(
-    38,
+    64,
     window.innerWidth / window.innerHeight,
-    0.5,
+    0.15,
     400
   );
 
@@ -59,9 +60,22 @@ async function bootstrap() {
     lighting.setQuality('balanced');
   }
 
-  // 7. Smooth 2.5D Explorer Camera Rig, Xbox Gamepad & Android Touch Controls
+  // 7. Eye-Level FPS Camera Rig, Procedural World Audio, Xbox Gamepad & Android Touch
   const cameraRig = new CameraRig(camera, canvas);
   const gamepad = new GamepadManager();
+  const sound = new SoundSystem();
+  let currentBiomeId = 'ABBEY_MEADOW';
+
+  // Unlock Web Audio cleanly on the first user gesture (mouse, keyboard, or touch)
+  const unlockAudioOnce = () => sound.unlock();
+  window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
+  window.addEventListener('keydown', unlockAudioOnce, { passive: true });
+  window.addEventListener('touchstart', unlockAudioOnce, { passive: true });
+
+  // Compose a fresh, non-looping melodic piano note + subtle footstep with EVERY step!
+  cameraRig.onFootstep = (groundY) => {
+    sound.onStep(groundY, currentBiomeId);
+  };
 
   // 8. Cozy HUD & Interactive World Memory Atlas
   const hud = new WorldHUD(hudRoot, {
@@ -69,21 +83,28 @@ async function bootstrap() {
     store,
     streamer,
     cameraRig,
+    sound,
     onResetWorld: async () => {
       streamer.clearAllMeshes();
       await store.resetWorld();
       generator.setSeed(store.worldSeed);
-      cameraRig.glideTo(18, 20.5);
+      cameraRig.glideTo(18, 23.5);
       // Pre-build starting ring right away
       streamer.update(cameraRig.focus.x, cameraRig.focus.z, 0, 9);
     },
   });
 
   const touchControls = new TouchControls(hudRoot, canvas, {
-    onToggleView: () => cameraRig.toggleBirdEye(),
+    onToggleSound: () => sound.toggleMute(),
     onCycleSky: () => hud.cycleTimePreset(),
-    onGoHome: () => cameraRig.glideTo(18, 20.5),
+    onGoHome: () => cameraRig.glideTo(18, 23.5),
   });
+
+  sound.onStateChange = (s) => {
+    hud.updateSoundStatus(s.muted);
+    touchControls.setSoundMuted(s.muted);
+  };
+  hud.updateSoundStatus(false);
 
   if (isMobile) {
     // Sync quality chip highlight in Studio to Balanced 120Hz on mobile
@@ -95,11 +116,16 @@ async function bootstrap() {
     hud.setGamepadStatus(connected, label);
     touchControls.setHiddenForGamepad(connected);
     if (connected) {
+      sound.unlock();
       gamepad.rumble(70, 0.25, 0.1);
     }
   };
 
   streamer.onLocationChange = (chunkData, freshlyFormed) => {
+    if (chunkData && chunkData.biomeId) {
+      currentBiomeId = chunkData.biomeId;
+      sound.setBiome(chunkData.biomeId);
+    }
     hud.updateLocation(chunkData, freshlyFormed);
     if (freshlyFormed && gamepad.connected) {
       gamepad.rumble(65, 0.22, 0.08);
@@ -120,7 +146,7 @@ async function bootstrap() {
   });
 
   // Expose debug handle for inspection
-  window.__LUMENVALE__ = { scene, camera, renderer, store, streamer, lighting, cameraRig, gamepad };
+  window.__LUMENVALE__ = { scene, camera, renderer, store, streamer, lighting, cameraRig, gamepad, sound };
 
   // 9. Silky 60–120 FPS Main Loop
   const clock = new THREE.Clock();
@@ -137,8 +163,12 @@ async function bootstrap() {
 
     // Poll Xbox / Standard Gamepad input (zero overhead if none connected)
     if (gamepad.poll()) {
+      if (Math.abs(gamepad.leftStick.x) > 0.1 || Math.abs(gamepad.leftStick.y) > 0.1) {
+        sound.unlock();
+      }
       cameraRig.applyGamepad(gamepad, dt, XBOX);
 
+      if (gamepad.justPressed(XBOX.A)) sound.toggleMute();
       if (gamepad.justPressed(XBOX.VIEW)) hud.toggleAtlas();
       if (gamepad.justPressed(XBOX.MENU)) hud.toggleStudio();
       if (gamepad.justPressed(XBOX.RB)) {
@@ -147,7 +177,7 @@ async function bootstrap() {
       }
       if (gamepad.justPressed(XBOX.X)) hud.toggleAutoCycle();
       if (gamepad.justPressed(XBOX.Y)) {
-        cameraRig.glideTo(18, 20.5);
+        cameraRig.glideTo(18, 23.5);
         gamepad.rumble(55, 0.2, 0.08);
       }
       if (gamepad.justPressed(XBOX.B)) {
@@ -163,10 +193,17 @@ async function bootstrap() {
       if (gamepad.isHeld(XBOX.DPAD_DOWN)) hud.nudgeGodRays(-dt * 0.85);
     }
 
-    // Apply Android / Mobile Touch thumbstick, orbit drag, and pinch zoom
+    // Apply Android / Mobile Touch thumbstick & non-inverted FPS look drag
     cameraRig.applyTouch(touchControls, dt);
 
     cameraRig.update(dt, (x, z) => streamer.sampleElevationAt(x, z));
+
+    // Update living world wind, distant birds & cathedral wind-chimes
+    sound.update(dt, {
+      altitude: cameraRig.focus.y,
+      walkSpeedNorm: cameraRig.walkSpeedNorm,
+      timeOfDay: lighting.timeOfDay,
+    });
 
     // Gently shimmer Octopath HD-2D crystal water
     builder.updateAnimatedTextures(dt);

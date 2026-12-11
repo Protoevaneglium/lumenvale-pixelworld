@@ -17,7 +17,7 @@ const VolumetricGodRaysShader = {
     uDensity: { value: 0.68 },
     uExposure: { value: 0.36 },
     uSamples: { value: 24 },
-    uTiltShift: { value: 1.0 },
+    uTiltShift: { value: 0.28 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
