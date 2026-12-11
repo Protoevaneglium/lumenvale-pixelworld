@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Radiant pastel-aqua solarpunk halo ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#63f5eb"
+        android:strokeWidth="4"
+        android:pathData="M54,28 A22,22 0 1,0 54.01,28 Z" />
+    <!-- Glowing Christendom golden cross emblem -->
+    <path android:fillColor="#ffe375" android:pathData="M49,26h10v48h-10z" />
+    <path android:fillColor="#ffe375" android:pathData="M34,40h40v10h-40z" />
+    <path android:fillColor="#fff9db" android:pathData="M52,29h4v42h-4z" />
+    <path android:fillColor="#fff9db" android:pathData="M37,43h34v4h-34z" />
+</vector>

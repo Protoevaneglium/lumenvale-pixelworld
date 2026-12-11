@@ -1,0 +1,633 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+
+// Lightweight Screen-Space Volumetric Crepuscular God Rays Shader
+// Runs fast enough for 60-120 FPS while creating dreamy warm fantasy sun shafts
+const VolumetricGodRaysShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uSunScreenPos: { value: new THREE.Vector2(0.72, 0.78) },
+    uSunColor: { value: new THREE.Color('#ffe8a6') },
+    uIntensity: { value: 0.42 },
+    uDecay: { value: 0.94 },
+    uDensity: { value: 0.68 },
+    uExposure: { value: 0.36 },
+    uSamples: { value: 24 },
+    uTiltShift: { value: 1.0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uSunScreenPos;
+    uniform vec3 uSunColor;
+    uniform float uIntensity;
+    uniform float uDecay;
+    uniform float uDensity;
+    uniform float uExposure;
+    uniform float uTiltShift;
+    varying vec2 vUv;
+
+    void main() {
+      // Octopath Traveler signature subtle Tilt-Shift Diorama Depth-of-Field
+      // Crisp center focus band, dreamy miniature softness at distant horizon & extreme foreground
+      float topBlur = smoothstep(0.74, 0.99, vUv.y);
+      float botBlur = smoothstep(0.15, 0.0, vUv.y);
+      float blurAmt = max(topBlur, botBlur * 0.7) * 0.0028 * uTiltShift;
+
+      vec4 base = texture2D(tDiffuse, vUv);
+      if (blurAmt > 0.00015) {
+        vec3 b = base.rgb * 0.36;
+        b += texture2D(tDiffuse, clamp(vUv + vec2(blurAmt, blurAmt * 0.7), 0.001, 0.999)).rgb * 0.16;
+        b += texture2D(tDiffuse, clamp(vUv + vec2(-blurAmt, blurAmt * 0.7), 0.001, 0.999)).rgb * 0.16;
+        b += texture2D(tDiffuse, clamp(vUv + vec2(blurAmt, -blurAmt * 0.7), 0.001, 0.999)).rgb * 0.16;
+        b += texture2D(tDiffuse, clamp(vUv + vec2(-blurAmt, -blurAmt * 0.7), 0.001, 0.999)).rgb * 0.16;
+        base.rgb = b;
+      }
+
+      vec3 finalCol = base.rgb;
+
+      if (uIntensity > 0.001) {
+        vec2 delta = (vUv - uSunScreenPos) * (uDensity / 24.0);
+        vec2 coord = vUv;
+        float illuminationDecay = 1.0;
+        vec3 accum = vec3(0.0);
+
+        for (int i = 0; i < 24; i++) {
+          coord -= delta;
+          vec2 cClamped = clamp(coord, 0.001, 0.999);
+          vec3 s = texture2D(tDiffuse, cClamped).rgb;
+          float lum = dot(s, vec3(0.299, 0.587, 0.114));
+          float bright = smoothstep(0.62, 1.15, lum);
+          accum += s * bright * illuminationDecay;
+          illuminationDecay *= uDecay;
+        }
+
+        float distToSun = length((vUv - uSunScreenPos) * vec2(1.45, 1.0));
+        float halo = exp(-distToSun * 2.35) * 0.24;
+
+        vec3 rays = (accum * (uExposure / 24.0) + halo) * uSunColor * uIntensity;
+        finalCol += rays;
+      }
+
+      // Subtle warm Octopath storybook diorama vignette
+      vec2 centered = (vUv - 0.5) * vec2(1.15, 1.0);
+      float vig = 1.0 - smoothstep(0.48, 0.92, length(centered)) * 0.2;
+      finalCol *= vig;
+
+      gl_FragColor = vec4(finalCol, base.a);
+    }
+  `,
+};
+
+// Procedural Sky Dome with warm atmospheric scattering, glowing sun disc, and dusk stars
+const SkyDomeShader = {
+  uniforms: {
+    uTopColor: { value: new THREE.Color('#4aa6ff') },
+    uHorizonColor: { value: new THREE.Color('#ffe8c8') },
+    uGroundColor: { value: new THREE.Color('#a8e6b4') },
+    uSunDir: { value: new THREE.Vector3(0.5, 0.6, 0.4).normalize() },
+    uSunColor: { value: new THREE.Color('#fff5cc') },
+    uStarAlpha: { value: 0.0 },
+    uTime: { value: 0.0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec3 vWorldDir;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorldDir = normalize(position);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform vec3 uTopColor;
+    uniform vec3 uHorizonColor;
+    uniform vec3 uGroundColor;
+    uniform vec3 uSunDir;
+    uniform vec3 uSunColor;
+    uniform float uStarAlpha;
+    uniform float uTime;
+    varying vec3 vWorldDir;
+
+    float hash31(vec3 p) {
+      p = fract(p * 0.1031);
+      p += dot(p, p.yzx + 33.33);
+      return fract((p.x + p.y) * p.z);
+    }
+
+    void main() {
+      vec3 dir = normalize(vWorldDir);
+      float h = dir.y;
+
+      vec3 col = mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.58));
+      col = mix(col, uGroundColor, smoothstep(0.0, -0.25, h));
+
+      // Warm Mie-like sun scatter glow + crisp radiant sun disc
+      float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+      col += uSunColor * pow(sunDot, 7.0) * 0.42;
+      col += uSunColor * pow(sunDot, 48.0) * 0.75;
+      col += vec3(1.0, 0.99, 0.94) * smoothstep(0.9965, 0.9992, sunDot) * 1.4;
+
+      // Subtle twinkling storybook stars at twilight/dusk
+      if (uStarAlpha > 0.01 && h > 0.08) {
+        vec3 cell = floor(dir * 120.0);
+        float r = hash31(cell);
+        if (r > 0.992) {
+          float tw = 0.55 + 0.45 * sin(uTime * 3.0 + r * 80.0);
+          col += vec3(1.0, 0.96, 0.85) * uStarAlpha * tw * smoothstep(0.08, 0.35, h);
+        }
+      }
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+
+// Keyframes across 24-hour day for warm, joyous, radiant lighting
+const TIME_KEYS = [
+  {
+    hour: 0,
+    top: '#18244a',
+    horizon: '#3a4a7d',
+    fog: '#2d3b66',
+    sunColor: '#99baff',
+    sunInt: 0.75,
+    hemiSky: '#6b86cc',
+    hemiGround: '#324852',
+    hemiInt: 0.85,
+    rayInt: 0.16,
+    lampBoost: 1.55,
+    stars: 0.95,
+    shaftOpacity: 0.16,
+  },
+  {
+    hour: 6.2,
+    top: '#538ee8',
+    horizon: '#ffc7a3',
+    fog: '#ffd9bc',
+    sunColor: '#ffcb80',
+    sunInt: 2.35,
+    hemiSky: '#ffd9ba',
+    hemiGround: '#7eb57a',
+    hemiInt: 1.05,
+    rayInt: 0.62,
+    lampBoost: 0.95,
+    stars: 0.15,
+    shaftOpacity: 0.28,
+  },
+  {
+    hour: 9.5,
+    top: '#3f9eff',
+    horizon: '#fff0d1',
+    fog: '#e7f4e8',
+    sunColor: '#fff2cc',
+    sunInt: 2.85,
+    hemiSky: '#b5e3ff',
+    hemiGround: '#82cf78',
+    hemiInt: 1.15,
+    rayInt: 0.46,
+    lampBoost: 0.52,
+    stars: 0.0,
+    shaftOpacity: 0.22,
+  },
+  {
+    hour: 13.0,
+    top: '#3395ff',
+    horizon: '#d8f4ff',
+    fog: '#dff6f2',
+    sunColor: '#fff8e0',
+    sunInt: 3.05,
+    hemiSky: '#c7ecff',
+    hemiGround: '#86d67a',
+    hemiInt: 1.25,
+    rayInt: 0.36,
+    lampBoost: 0.38,
+    stars: 0.0,
+    shaftOpacity: 0.18,
+  },
+  {
+    hour: 17.6,
+    top: '#4e6ec9',
+    horizon: '#ffab78',
+    fog: '#ffc49b',
+    sunColor: '#ffad5c',
+    sunInt: 2.65,
+    hemiSky: '#ffbe94',
+    hemiGround: '#758f65',
+    hemiInt: 1.0,
+    rayInt: 0.68,
+    lampBoost: 1.2,
+    stars: 0.2,
+    shaftOpacity: 0.3,
+  },
+  {
+    hour: 20.8,
+    top: '#1e2c5c',
+    horizon: '#4c518a',
+    fog: '#353e6e',
+    sunColor: '#a6c1ff',
+    sunInt: 0.88,
+    hemiSky: '#758ed4',
+    hemiGround: '#384f59',
+    hemiInt: 0.9,
+    rayInt: 0.2,
+    lampBoost: 1.55,
+    stars: 0.9,
+    shaftOpacity: 0.18,
+  },
+  {
+    hour: 24.0,
+    top: '#18244a',
+    horizon: '#3a4a7d',
+    fog: '#2d3b66',
+    sunColor: '#99baff',
+    sunInt: 0.75,
+    hemiSky: '#6b86cc',
+    hemiGround: '#324852',
+    hemiInt: 0.85,
+    rayInt: 0.16,
+    lampBoost: 1.55,
+    stars: 0.95,
+    shaftOpacity: 0.16,
+  },
+];
+
+export class LightingSystem {
+  constructor(renderer, scene, camera, textures) {
+    this.renderer = renderer;
+    this.scene = scene;
+    this.camera = camera;
+    this.tex = textures;
+
+    this.timeOfDay = 9.5; // Warm Radiant Golden Morning
+    this.autoCycle = false;
+    this.godRaysEnabled = true;
+    this.bloomEnabled = true;
+    this.godRayStrength = 1.0;
+
+    this._sunDir = new THREE.Vector3(0.55, 0.65, 0.45).normalize();
+    this._sunWorldPos = new THREE.Vector3();
+    this._sunNdc = new THREE.Vector3();
+    this._tmpColorA = new THREE.Color();
+    this._tmpColorB = new THREE.Color();
+
+    this._setupLights();
+    this._setupSkyAndClouds();
+    this._setupDustMotes();
+    this._setupSpatialLightPool(8);
+    this._setupPostProcessing();
+
+    this.applyTimeOfDay(this.timeOfDay);
+  }
+
+  _setupLights() {
+    // Primary Sun / Moon Directional Light with crisp soft PCF shadows
+    this.sunLight = new THREE.DirectionalLight('#fff2cc', 2.85);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.shadowFrustum = 48;
+    this.sunLight.shadow.camera.left = -this.shadowFrustum;
+    this.sunLight.shadow.camera.right = this.shadowFrustum;
+    this.sunLight.shadow.camera.top = this.shadowFrustum;
+    this.sunLight.shadow.camera.bottom = -this.shadowFrustum;
+    this.sunLight.shadow.camera.near = 2;
+    this.sunLight.shadow.camera.far = 160;
+    this.sunLight.shadow.bias = -0.00055;
+    this.sunLight.shadow.normalBias = 0.04;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    // Warm Sky / Meadow Bounce Hemisphere Light (simulates sunlit global illumination!)
+    this.hemiLight = new THREE.HemisphereLight('#b5e3ff', '#82cf78', 1.15);
+    this.scene.add(this.hemiLight);
+
+    // Subtle cool-pastel rim fill opposite the sun so shadows stay colorful, never muddy
+    this.rimLight = new THREE.DirectionalLight('#8ce6ff', 0.48);
+    this.rimLight.position.set(-30, 18, -28);
+    this.scene.add(this.rimLight);
+
+    // Atmospheric distance fog
+    this.scene.fog = new THREE.FogExp2('#e7f4e8', 0.0068);
+  }
+
+  _setupSkyAndClouds() {
+    const skyGeom = new THREE.SphereGeometry(260, 24, 16);
+    this.skyMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(SkyDomeShader.uniforms),
+      vertexShader: SkyDomeShader.vertexShader,
+      fragmentShader: SkyDomeShader.fragmentShader,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+    this.skyDome = new THREE.Mesh(skyGeom, this.skyMat);
+    this.scene.add(this.skyDome);
+
+    // Painterly Mario x Octopath plump storybook clouds drifting across the sky!
+    this.cloudGroup = new THREE.Group();
+    this.cloudMat = new THREE.SpriteMaterial({
+      map: this.tex.cloudSprite,
+      color: '#fffbf0',
+      transparent: true,
+      opacity: 0.92,
+      fog: false,
+      depthWrite: false,
+    });
+
+    this.clouds = [];
+    for (let i = 0; i < 20; i++) {
+      const sp = new THREE.Sprite(this.cloudMat);
+      const angle = (i / 20) * Math.PI * 2;
+      const dist = 56 + (i % 4) * 32;
+      const y = 36 + (i % 3) * 9;
+      const wScale = 22 + (i % 4) * 5;
+      sp.position.set(Math.cos(angle) * dist, y, Math.sin(angle) * dist);
+      sp.scale.set(wScale, wScale * 0.5, 1);
+      this.cloudGroup.add(sp);
+      this.clouds.push({
+        group: sp,
+        baseX: sp.position.x,
+        baseZ: sp.position.z,
+        speed: 0.55 + (i % 5) * 0.16,
+      });
+    }
+    this.scene.add(this.cloudGroup);
+  }
+
+  _setupDustMotes() {
+    // 260 radiant golden floating dust motes / fireflies around the camera
+    const count = 260;
+    const positions = new Float32Array(count * 3);
+    const phases = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      positions[i * 3] = (Math.random() - 0.5) * 64;
+      positions[i * 3 + 1] = 1.5 + Math.random() * 14;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 64;
+      phases[i] = Math.random() * Math.PI * 2;
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.motePhases = phases;
+    this.moteBasePos = new Float32Array(positions);
+
+    this.moteMat = new THREE.PointsMaterial({
+      map: this.tex.softGlow,
+      color: '#ffe999',
+      size: 0.72,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.motes = new THREE.Points(geom, this.moteMat);
+    this.scene.add(this.motes);
+  }
+
+  _setupSpatialLightPool(poolSize) {
+    this.lightPool = [];
+    for (let i = 0; i < poolSize; i++) {
+      const pl = new THREE.PointLight(0xffd57a, 0, 16, 1.6);
+      pl.castShadow = false; // shadow-free pooled local lights stay 120 FPS fast!
+      this.scene.add(pl);
+      this.lightPool.push({
+        light: pl,
+        targetIntensity: 0,
+        targetPos: new THREE.Vector3(),
+        targetColor: new THREE.Color(0xffd57a),
+      });
+    }
+    this._lampBoost = 0.6;
+  }
+
+  _setupPostProcessing() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.composer = new EffectComposer(this.renderer);
+
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.renderPass);
+
+    // Soft radiant Unreal Bloom for stained glass, lanterns, holograms, crystals
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.38, 0.55, 0.78);
+    this.composer.addPass(this.bloomPass);
+
+    // Volumetric Crepuscular God Rays pass
+    this.godRaysPass = new ShaderPass(VolumetricGodRaysShader);
+    this.composer.addPass(this.godRaysPass);
+
+    this.outputPass = new OutputPass();
+    this.composer.addPass(this.outputPass);
+  }
+
+  setQuality(preset) {
+    if (preset === 'ultra') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      this._resizeShadowMap(2048);
+      this.bloomPass.enabled = this.bloomEnabled;
+      this.godRaysPass.enabled = this.godRaysEnabled;
+    } else if (preset === 'balanced') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+      this._resizeShadowMap(1024);
+      this.bloomPass.enabled = this.bloomEnabled;
+      this.godRaysPass.enabled = this.godRaysEnabled;
+    } else {
+      // cozy-lite (maximum FPS on integrated GPUs)
+      this.renderer.setPixelRatio(1);
+      this._resizeShadowMap(1024);
+      this.bloomPass.enabled = false;
+      this.godRaysPass.enabled = this.godRaysEnabled;
+    }
+    this.resize(window.innerWidth, window.innerHeight);
+  }
+
+  _resizeShadowMap(size) {
+    if (this.sunLight.shadow.mapSize.x === size) return;
+    this.sunLight.shadow.mapSize.set(size, size);
+    if (this.sunLight.shadow.map) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+    }
+  }
+
+  resize(width, height) {
+    this.composer.setSize(width, height);
+    this.bloomPass.setSize(width, height);
+  }
+
+  applyTimeOfDay(hour) {
+    this.timeOfDay = ((hour % 24) + 24) % 24;
+
+    // Interpolate keyframes
+    let k0 = TIME_KEYS[0];
+    let k1 = TIME_KEYS[TIME_KEYS.length - 1];
+    for (let i = 0; i < TIME_KEYS.length - 1; i++) {
+      if (this.timeOfDay >= TIME_KEYS[i].hour && this.timeOfDay <= TIME_KEYS[i + 1].hour) {
+        k0 = TIME_KEYS[i];
+        k1 = TIME_KEYS[i + 1];
+        break;
+      }
+    }
+    const span = Math.max(0.0001, k1.hour - k0.hour);
+    const t = (this.timeOfDay - k0.hour) / span;
+    const lerp = (a, b) => a + (b - a) * t;
+    const lerpCol = (cA, cB, out) => {
+      this._tmpColorA.set(cA);
+      this._tmpColorB.set(cB);
+      return out.copy(this._tmpColorA).lerp(this._tmpColorB, t);
+    };
+
+    // Sun orbital arc (angled nicely across the 2.5D view so shadows & god rays always look dramatic!)
+    const dayProgress = (this.timeOfDay - 6.0) / 12.0; // 0 at 6AM, 0.5 at Noon, 1 at 6PM
+    const isNight = this.timeOfDay < 5.6 || this.timeOfDay > 19.2;
+    const sunElev = isNight
+      ? 0.42
+      : Math.max(0.18, Math.sin(Math.max(0.05, Math.min(0.95, dayProgress)) * Math.PI) * 0.85 + 0.16);
+    const sunAzim = isNight ? -0.75 : -0.9 + dayProgress * 1.8;
+
+    this._sunDir
+      .set(Math.cos(sunAzim) * Math.cos(sunElev), Math.sin(sunElev), -Math.sin(sunAzim) * 0.65 - 0.55)
+      .normalize();
+
+    // Update Lights
+    lerpCol(k0.sunColor, k1.sunColor, this.sunLight.color);
+    this.sunLight.intensity = lerp(k0.sunInt, k1.sunInt);
+
+    lerpCol(k0.hemiSky, k1.hemiSky, this.hemiLight.color);
+    lerpCol(k0.hemiGround, k1.hemiGround, this.hemiLight.groundColor);
+    this.hemiLight.intensity = lerp(k0.hemiInt, k1.hemiInt);
+
+    // Update Sky Dome & Fog
+    lerpCol(k0.top, k1.top, this.skyMat.uniforms.uTopColor.value);
+    lerpCol(k0.horizon, k1.horizon, this.skyMat.uniforms.uHorizonColor.value);
+    lerpCol(k0.fog, k1.fog, this.scene.fog.color);
+    this.skyMat.uniforms.uSunDir.value.copy(this._sunDir);
+    this.skyMat.uniforms.uSunColor.value.copy(this.sunLight.color);
+    this.skyMat.uniforms.uStarAlpha.value = lerp(k0.stars, k1.stars);
+
+    // Tint puffy clouds warmly with horizon/sun
+    this.cloudMat.color.copy(this.skyMat.uniforms.uHorizonColor.value).lerp(new THREE.Color('#ffffff'), 0.55);
+
+    // Volumetric God Rays uniforms
+    this._baseRayIntensity = lerp(k0.rayInt, k1.rayInt);
+    this.godRaysPass.uniforms.uSunColor.value.copy(this.sunLight.color);
+    this._lampBoost = lerp(k0.lampBoost, k1.lampBoost);
+    this._shaftOpacity = lerp(k0.shaftOpacity, k1.shaftOpacity);
+  }
+
+  update(dt, elapsed, focusPoint, lightAnchors, shaftMeshes, shaftWarmMat, shaftCyanMat) {
+    if (this.autoCycle) {
+      this.applyTimeOfDay(this.timeOfDay + dt * 0.45);
+    }
+
+    this.skyMat.uniforms.uTime.value = elapsed;
+    this.skyDome.position.copy(focusPoint);
+    this.cloudGroup.position.set(focusPoint.x, 0, focusPoint.z);
+
+    // Gently drift pixel clouds
+    for (const c of this.clouds) {
+      c.group.position.x = c.baseX + Math.sin(elapsed * 0.04 * c.speed + c.baseZ) * 14;
+    }
+
+    // Keep shadow frustum snapped to texels around focusPoint -> zero shadow swimming!
+    const texelSize = (this.shadowFrustum * 2) / this.sunLight.shadow.mapSize.x;
+    const snapX = Math.round(focusPoint.x / texelSize) * texelSize;
+    const snapZ = Math.round(focusPoint.z / texelSize) * texelSize;
+    this.sunLight.target.position.set(snapX, 2, snapZ);
+    this.sunLight.position
+      .copy(this.sunLight.target.position)
+      .addScaledVector(this._sunDir, 68);
+
+    // Project Sun into Screen-Space for Volumetric Crepuscular God Rays
+    this._sunWorldPos.copy(this.camera.position).addScaledVector(this._sunDir, 220);
+    this._sunNdc.copy(this._sunWorldPos).project(this.camera);
+
+    // Smoothly compute sun screen coordinates & fade if behind camera
+    const facing = this._sunNdc.z < 1.0 ? 1.0 : 0.0;
+    const sx = THREE.MathUtils.clamp(this._sunNdc.x * 0.5 + 0.5, -0.35, 1.35);
+    const sy = THREE.MathUtils.clamp(this._sunNdc.y * 0.5 + 0.5, -0.25, 1.35);
+    const offscreenFade =
+      1.0 - THREE.MathUtils.smoothstep(Math.hypot(sx - 0.5, sy - 0.5), 0.75, 1.45);
+
+    this.godRaysPass.uniforms.uSunScreenPos.value.set(sx, sy);
+    this.godRaysPass.uniforms.uIntensity.value = this.godRaysEnabled
+      ? this._baseRayIntensity * this.godRayStrength * Math.max(0.25, facing * offscreenFade)
+      : 0;
+    // Keep pass enabled so Octopath tilt-shift diorama lens & vignette remain active even if rays are dialed to 0
+    this.godRaysPass.enabled = true;
+    this.bloomPass.enabled = this.bloomEnabled;
+
+    // Update 3D Spatial Volumetric Shafts opacity & subtle sun alignment
+    if (shaftWarmMat) shaftWarmMat.opacity = this._shaftOpacity * this.godRayStrength;
+    if (shaftCyanMat) shaftCyanMat.opacity = (this._shaftOpacity * 0.85 + 0.05) * this.godRayStrength;
+    if (shaftMeshes && shaftMeshes.length) {
+      const tiltZ = -this._sunDir.x * 0.42;
+      const tiltX = this._sunDir.z * 0.28;
+      for (const s of shaftMeshes) {
+        s.rotation.z = tiltZ;
+        s.rotation.x = tiltX;
+      }
+    }
+
+    // Animate golden floating dust motes / fireflies around focusPoint
+    this.motes.position.set(focusPoint.x, 0, focusPoint.z);
+    const posAttr = this.motes.geometry.attributes.position;
+    for (let i = 0; i < this.motePhases.length; i++) {
+      const ph = this.motePhases[i];
+      posAttr.array[i * 3] = this.moteBasePos[i * 3] + Math.sin(elapsed * 0.45 + ph) * 1.4;
+      posAttr.array[i * 3 + 1] =
+        this.moteBasePos[i * 3 + 1] + Math.sin(elapsed * 0.8 + ph * 1.7) * 0.85;
+      posAttr.array[i * 3 + 2] = this.moteBasePos[i * 3 + 2] + Math.cos(elapsed * 0.4 + ph) * 1.4;
+    }
+    posAttr.needsUpdate = true;
+    this.moteMat.opacity = THREE.MathUtils.clamp(0.45 + this._lampBoost * 0.3, 0.4, 0.92);
+
+    // Update Spatial Point Light Pool (assign closest 8 active landmarks/lamps to real PointLights!)
+    this._updateSpatialLightPool(dt, focusPoint, lightAnchors);
+  }
+
+  _updateSpatialLightPool(dt, focusPoint, anchors) {
+    if (!anchors || anchors.length === 0) {
+      for (const slot of this.lightPool) {
+        slot.light.intensity = THREE.MathUtils.lerp(slot.light.intensity, 0, Math.min(1, dt * 6));
+      }
+      return;
+    }
+
+    // Rank anchors by distance to camera focus point
+    const scored = anchors.map((a) => {
+      const dx = a.x - focusPoint.x;
+      const dz = a.z - focusPoint.z;
+      return { anchor: a, distSq: dx * dx + dz * dz };
+    });
+    scored.sort((a, b) => a.distSq - b.distSq);
+
+    const smooth = Math.min(1, dt * 6.5);
+    for (let i = 0; i < this.lightPool.length; i++) {
+      const slot = this.lightPool[i];
+      if (i < scored.length && scored[i].distSq < 42 * 42) {
+        const a = scored[i].anchor;
+        slot.light.position.lerp(slot.targetPos.set(a.x, a.y, a.z), smooth);
+        slot.targetColor.setHex(a.color);
+        slot.light.color.lerp(slot.targetColor, smooth);
+        slot.light.distance = a.distance;
+        const desiredInt = a.intensity * this._lampBoost;
+        slot.light.intensity = THREE.MathUtils.lerp(slot.light.intensity, desiredInt, smooth);
+      } else {
+        slot.light.intensity = THREE.MathUtils.lerp(slot.light.intensity, 0, smooth);
+      }
+    }
+  }
+
+  render() {
+    this.composer.render();
+  }
+}
