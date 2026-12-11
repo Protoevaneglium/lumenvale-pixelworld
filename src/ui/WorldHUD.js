@@ -122,6 +122,14 @@ export class WorldHUD {
             </div>
           </div>
 
+          <a
+            class="hud-btn"
+            id="btn-download-apk"
+            href="https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk"
+            download="lumenvale-debug.apk"
+            style="justify-content:center; text-decoration:none; margin-top:2px;"
+          >📱 Download Android APK</a>
+
           <button class="danger-btn" id="btn-reset-world">✨ Forge Fresh World Seed</button>
         </div>
       </div>
@@ -176,8 +184,14 @@ export class WorldHUD {
       btnAtlas: this.root.querySelector('#btn-atlas'),
       btnHome: this.root.querySelector('#btn-home'),
       btnReset: this.root.querySelector('#btn-reset-world'),
+      btnDownloadApk: this.root.querySelector('#btn-download-apk'),
       controlsHint: this.root.querySelector('#controls-hint'),
     };
+
+    // Hide APK download button when already running inside the installed Android APK WebView
+    if (window.location.port === '41739' && this.el.btnDownloadApk) {
+      this.el.btnDownloadApk.style.display = 'none';
+    }
   }
 
   _bindEvents() {

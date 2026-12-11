@@ -1,5 +1,9 @@
 # Lumenvale — 2.5D Fantasy PixelWorld (Phase 1: World Building)
 
+[![Download Android APK](https://img.shields.io/badge/Android-Download_APK_(v0.1.0)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk)
+
+**One-click Android APK Download:** 👉 **[Download lumenvale-debug.apk](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk)** (no cloning or building needed—tap on Android and install!)
+
 A browser-based & Android-ready **2.5D HD-2D Fantasy PixelWorld** built with **Three.js + Vite**.
 
 Blends a **Christendom sanctuary focus**, **C.S. Lewis's Narnia**, **Zelda**, **bright positive solarpunk/cyberpunk**, and **Octopath Traveler × Super Mario** storybook charm—with procedural world generation, permanent chunk memory (`IndexedDB`), volumetric god rays, soft shadows, Xbox gamepad controls, and Android touch/APK support.
