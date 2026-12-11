@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { BIOMES } from './Biomes.js';
 import {
   CHUNK_SEGMENTS,
   CHUNK_GRID,
@@ -12,20 +11,16 @@ function createCrossedSpriteGeometry(width = 1.0, height = 1.0) {
   const norm = [];
   const uv = [];
   const idx = [];
-
   const pushCard = (angle) => {
     const base = pos.length / 3;
     const hw = width * 0.5;
     const c = Math.cos(angle) * hw;
     const s = Math.sin(angle) * hw;
     pos.push(-c, 0, -s, c, 0, s, c, height, s, -c, height, -s);
-    // Upward-biased soft normals so HD-2D sprites catch warm golden sun beautifully without harsh dark backsides!
     for (let i = 0; i < 4; i++) norm.push(0, 0.88, 0.45);
     uv.push(0, 0, 1, 0, 1, 1, 0, 1);
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   };
-
-  // Three softly crossed cards (0°, 60°, 120°) make trees & bushes look lush and full from every orbit angle!
   pushCard(0);
   pushCard(Math.PI / 3);
   pushCard((Math.PI * 2) / 3);
@@ -64,18 +59,19 @@ function createCrossedTwoCardGeometry(width = 1.0, height = 1.0) {
   return g;
 }
 
-// Smooth slope + path + shoreline splat shader on top of MeshStandardMaterial
-// Gives full Three.js PBR shadows, bump maps, point lights & fog with ZERO blocky seams!
+// Altitude & Slope Aware Octopath x Mario Terrain Splat Shader (v3):
+// Smoothly blends grass, village cobblestones, sandy riverbanks, sculpted mountain cliffs,
+// and sunlit alpine snow-capped mountain peaks — in ONE single draw call per chunk!
 function createOctopathTerrainMaterial(topPair, cliffPair, pathPair, isCyber = false) {
   const mat = new THREE.MeshStandardMaterial({
     map: topPair.map,
     bumpMap: topPair.bumpMap,
-    bumpScale: 0.14,
-    roughness: isCyber ? 0.52 : 0.88,
+    bumpScale: 0.15,
+    roughness: isCyber ? 0.5 : 0.88,
     metalness: isCyber ? 0.12 : 0.02,
   });
 
-  mat.customProgramCacheKey = () => 'octopath-mario-terrain-v2';
+  mat.customProgramCacheKey = () => 'octopath-mario-terrain-v3';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uCliffMap = { value: cliffPair.map };
     shader.uniforms.uPathMap = { value: pathPair.map };
@@ -120,7 +116,7 @@ function createOctopathTerrainMaterial(topPair, cliffPair, pathPair, isCyber = f
           float slope = 1.0 - clamp(vWorldNormal.y, 0.0, 1.0);
           float cliffW = smoothstep(0.11, 0.34, slope);
 
-          // Warm sandy storybook riverbed & shore transition
+          // Warm sandy riverbanks near water
           float shoreW = clamp(vBlend.y, 0.0, 1.0);
           vec3 warmSand = vec3(0.95, 0.86, 0.64) * (0.88 + 0.12 * pathCol.r);
 
@@ -128,8 +124,16 @@ function createOctopathTerrainMaterial(topPair, cliffPair, pathPair, isCyber = f
           col = mix(col, warmSand, shoreW * (1.0 - cliffW * 0.55));
           col = mix(col, cliffCol.rgb, cliffW);
 
-          // Soft painterly elevation tint (subtle sunlit crests & cool valley depth)
-          float elevTint = clamp(0.88 + vWorldPos.y * 0.032, 0.80, 1.09);
+          // Dramatic Alpine Mountain Rock & Sunlit Snow Caps at high elevations!
+          float alpineRockW = smoothstep(10.5, 14.5, vWorldPos.y) * smoothstep(0.08, 0.28, slope);
+          vec3 alpineSlate = vec3(0.58, 0.64, 0.72) * (0.82 + 0.18 * cliffCol.r);
+          col = mix(col, alpineSlate, alpineRockW * 0.72);
+
+          float snowW = smoothstep(13.5, 18.0, vWorldPos.y) * (1.0 - smoothstep(0.28, 0.52, slope));
+          vec3 warmSnow = vec3(0.97, 0.98, 1.0) * (0.94 + 0.06 * grassCol.g);
+          col = mix(col, warmSnow, snowW);
+
+          float elevTint = clamp(0.88 + vWorldPos.y * 0.014, 0.82, 1.08);
           diffuseColor *= vec4(col * elevTint, 1.0);
         #endif`
       );
@@ -146,15 +150,16 @@ export class ChunkBuilder {
   _initSharedAssets() {
     const t = this.tex;
 
-    // 4 Biome Terrain Splatted PBR Materials
+    // 6 Biome Terrain Materials
     this.terrainMats = {
       ABBEY_MEADOW: createOctopathTerrainMaterial(t.grassMeadow, t.cliffMeadow, t.cobblePath, false),
+      BLOSSOM_ORCHARD: createOctopathTerrainMaterial(t.grassOrchard, t.cliffMeadow, t.cobblePath, false),
       LANTERN_WOODS: createOctopathTerrainMaterial(t.grassWoods, t.cliffWoods, t.cobblePath, false),
+      HIGHLAND_PEAKS: createOctopathTerrainMaterial(t.grassHighland, t.cliffHighland, t.cobblePath, false),
       NEON_SANCTUM: createOctopathTerrainMaterial(t.cyberPlaza, t.cliffCyber, t.cyberPlaza, true),
       CRYSTAL_HARBOR: createOctopathTerrainMaterial(t.grassHarbor, t.cliffMeadow, t.cobblePath, false),
     };
 
-    // Shimmering HD-2D Crystal Water Material (UVs animated every frame!)
     this.waterMat = new THREE.MeshStandardMaterial({
       map: t.water.map,
       bumpMap: t.water.bumpMap,
@@ -169,53 +174,22 @@ export class ChunkBuilder {
     t.water.map.repeat.set(6, 6);
     t.water.bumpMap.repeat.set(6, 6);
 
-    // Rich Bump-Mapped Architecture Materials
+    const stdPair = (pair, roughness = 0.75, metalness = 0.04, bumpScale = 0.16) =>
+      new THREE.MeshStandardMaterial({
+        map: pair.map,
+        bumpMap: pair.bumpMap,
+        bumpScale,
+        roughness,
+        metalness,
+      });
+
     this.mats = {
-      abbeyStone: new THREE.MeshStandardMaterial({
-        map: t.abbeyStone.map,
-        bumpMap: t.abbeyStone.bumpMap,
-        bumpScale: 0.16,
-        roughness: 0.78,
-        metalness: 0.04,
-      }),
-      stainedGlass: new THREE.MeshStandardMaterial({
-        map: t.stainedGlass,
-        emissiveMap: t.stainedGlass,
-        emissive: new THREE.Color('#fff3cc'),
-        emissiveIntensity: 1.65,
-        roughness: 0.18,
-      }),
-      cottageWall: new THREE.MeshStandardMaterial({
-        map: t.cottageWall.map,
-        bumpMap: t.cottageWall.bumpMap,
-        bumpScale: 0.14,
-        roughness: 0.82,
-      }),
-      roofPink: new THREE.MeshStandardMaterial({
-        map: t.roofPink.map,
-        bumpMap: t.roofPink.bumpMap,
-        bumpScale: 0.18,
-        roughness: 0.62,
-      }),
-      roofBlue: new THREE.MeshStandardMaterial({
-        map: t.roofBlue.map,
-        bumpMap: t.roofBlue.bumpMap,
-        bumpScale: 0.18,
-        roughness: 0.62,
-      }),
-      roofGold: new THREE.MeshStandardMaterial({
-        map: t.roofGold.map,
-        bumpMap: t.roofGold.bumpMap,
-        bumpScale: 0.18,
-        roughness: 0.52,
-        metalness: 0.15,
-      }),
-      roofMint: new THREE.MeshStandardMaterial({
-        map: t.roofMint.map,
-        bumpMap: t.roofMint.bumpMap,
-        bumpScale: 0.18,
-        roughness: 0.62,
-      }),
+      // 5 Wall Materials
+      abbeyStone: stdPair(t.abbeyStone, 0.78, 0.04, 0.16),
+      slateStone: stdPair(t.slateStone, 0.8, 0.05, 0.16),
+      cottageWall: stdPair(t.cottageWall, 0.82, 0.0, 0.14),
+      cottagePeach: stdPair(t.cottagePeach, 0.82, 0.0, 0.14),
+      alpineTimber: stdPair(t.alpineTimber, 0.84, 0.0, 0.16),
       cyberTower: new THREE.MeshStandardMaterial({
         map: t.cyberTower.map,
         bumpMap: t.cyberTower.bumpMap,
@@ -225,19 +199,55 @@ export class ChunkBuilder {
         emissive: new THREE.Color('#6af5ee'),
         emissiveIntensity: 0.14,
       }),
-      timber: new THREE.MeshStandardMaterial({
-        map: t.bark,
-        color: '#b8845a',
-        roughness: 0.84,
+
+      // 7 Roof Materials
+      roofPink: stdPair(t.roofPink, 0.62, 0.04, 0.18),
+      roofBlue: stdPair(t.roofBlue, 0.62, 0.04, 0.18),
+      roofGold: stdPair(t.roofGold, 0.52, 0.15, 0.18),
+      roofMint: stdPair(t.roofMint, 0.62, 0.04, 0.18),
+      roofLavender: stdPair(t.roofLavender, 0.62, 0.04, 0.18),
+      roofTerracotta: stdPair(t.roofTerracotta, 0.68, 0.02, 0.18),
+      roofSlate: stdPair(t.roofSlate, 0.68, 0.08, 0.18),
+
+      // 4 Striped Awnings
+      awningCoral: new THREE.MeshStandardMaterial({ map: t.awningCoral, roughness: 0.72 }),
+      awningBlue: new THREE.MeshStandardMaterial({ map: t.awningBlue, roughness: 0.72 }),
+      awningMint: new THREE.MeshStandardMaterial({ map: t.awningMint, roughness: 0.72 }),
+      awningGold: new THREE.MeshStandardMaterial({ map: t.awningGold, roughness: 0.72 }),
+
+      // Specialty Architectural Materials
+      stainedGlass: new THREE.MeshStandardMaterial({
+        map: t.stainedGlass,
+        emissiveMap: t.stainedGlass,
+        emissive: new THREE.Color('#fff3cc'),
+        emissiveIntensity: 1.65,
+        roughness: 0.18,
       }),
-      creamTrim: new THREE.MeshStandardMaterial({
-        color: '#fff6e3',
-        roughness: 0.75,
+      clockFace: new THREE.MeshStandardMaterial({
+        map: t.clockFace,
+        emissiveMap: t.clockFace,
+        emissive: new THREE.Color('#fff0bd'),
+        emissiveIntensity: 0.85,
+        roughness: 0.25,
       }),
-      awningCoral: new THREE.MeshStandardMaterial({
-        color: '#ff7096',
-        roughness: 0.7,
+      glassDome: new THREE.MeshStandardMaterial({
+        color: '#b8f8ff',
+        emissive: '#4de8e8',
+        emissiveIntensity: 0.28,
+        roughness: 0.12,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.55,
       }),
+      timber: new THREE.MeshStandardMaterial({ map: t.bark, color: '#b8845a', roughness: 0.84 }),
+      creamTrim: new THREE.MeshStandardMaterial({ color: '#fff6e3', roughness: 0.75 }),
+      whitePicket: new THREE.MeshStandardMaterial({ color: '#fdfaf0', roughness: 0.7 }),
+      hayGold: new THREE.MeshStandardMaterial({ color: '#f0c954', roughness: 0.92 }),
+      mossRock: new THREE.MeshStandardMaterial({ color: '#8f9c92', roughness: 0.92 }),
+      mossCap: new THREE.MeshStandardMaterial({ color: '#63bf62', roughness: 0.9 }),
+      sailCanvas: new THREE.MeshStandardMaterial({ color: '#fff9eb', roughness: 0.85, side: THREE.DoubleSide }),
+      bannerRose: new THREE.MeshStandardMaterial({ color: '#ff6b96', roughness: 0.7, side: THREE.DoubleSide }),
+      bannerSky: new THREE.MeshStandardMaterial({ color: '#4cb5ff', roughness: 0.7, side: THREE.DoubleSide }),
       goldMetal: new THREE.MeshStandardMaterial({
         color: '#ffd966',
         roughness: 0.24,
@@ -245,87 +255,55 @@ export class ChunkBuilder {
         emissive: '#ffbe3d',
         emissiveIntensity: 0.34,
       }),
-      darkIron: new THREE.MeshStandardMaterial({
-        color: '#2c3445',
-        roughness: 0.45,
-        metalness: 0.62,
-      }),
-      warmDoor: new THREE.MeshStandardMaterial({
-        color: '#8f522e',
-        roughness: 0.78,
-      }),
-      neonCyan: new THREE.MeshStandardMaterial({
-        color: '#8cfcf5',
-        emissive: '#3ef5e8',
-        emissiveIntensity: 2.1,
-        roughness: 0.2,
-      }),
-      neonGold: new THREE.MeshStandardMaterial({
-        color: '#fff2b0',
-        emissive: '#ffd257',
-        emissiveIntensity: 2.2,
-        roughness: 0.2,
-      }),
-      neonPink: new THREE.MeshStandardMaterial({
-        color: '#ffb5d9',
-        emissive: '#ff69b4',
-        emissiveIntensity: 1.9,
-        roughness: 0.2,
-      }),
-      lanternGlow: new THREE.MeshStandardMaterial({
-        color: '#fff9db',
-        emissive: '#ffcf66',
-        emissiveIntensity: 2.8,
-        roughness: 0.1,
-      }),
-      crystalMat: new THREE.MeshStandardMaterial({
-        color: '#9efff9',
-        emissive: '#47f0e6',
-        emissiveIntensity: 1.95,
-        roughness: 0.12,
-        metalness: 0.2,
-      }),
-      smokePuff: new THREE.MeshStandardMaterial({
-        color: '#fffdf7',
-        roughness: 1.0,
-        transparent: true,
-        opacity: 0.74,
-      }),
-      lilyPad: new THREE.MeshStandardMaterial({
-        color: '#52cc69',
-        roughness: 0.72,
-      }),
-      lotusPink: new THREE.MeshStandardMaterial({
-        color: '#ff9ec2',
-        emissive: '#ff70a6',
-        emissiveIntensity: 0.48,
-        roughness: 0.45,
-      }),
+      darkIron: new THREE.MeshStandardMaterial({ color: '#2c3445', roughness: 0.45, metalness: 0.62 }),
+      warmDoor: new THREE.MeshStandardMaterial({ color: '#8f522e', roughness: 0.78 }),
+      neonCyan: new THREE.MeshStandardMaterial({ color: '#8cfcf5', emissive: '#3ef5e8', emissiveIntensity: 2.1, roughness: 0.2 }),
+      neonGold: new THREE.MeshStandardMaterial({ color: '#fff2b0', emissive: '#ffd257', emissiveIntensity: 2.2, roughness: 0.2 }),
+      lanternGlow: new THREE.MeshStandardMaterial({ color: '#fff9db', emissive: '#ffcf66', emissiveIntensity: 2.8, roughness: 0.1 }),
+      crystalMat: new THREE.MeshStandardMaterial({ color: '#9efff9', emissive: '#47f0e6', emissiveIntensity: 1.95, roughness: 0.12, metalness: 0.2 }),
+      smokePuff: new THREE.MeshStandardMaterial({ color: '#fffdf7', roughness: 1.0, transparent: true, opacity: 0.74 }),
+      lilyPad: new THREE.MeshStandardMaterial({ color: '#52cc69', roughness: 0.72 }),
+      lotusPink: new THREE.MeshStandardMaterial({ color: '#ff9ec2', emissive: '#ff70a6', emissiveIntensity: 0.48, roughness: 0.45 }),
 
-      // HD-2D Painterly Tree Sprite Materials (with matching alphaTest depth materials for leafy shadows!)
+      // 12 Distinct Tree Species!
       treeOak: this._makeSpriteMat(t.treeOak),
       treeSakura: this._makeSpriteMat(t.treeSakura),
       treeGold: this._makeSpriteMat(t.treeGold, '#ffbe3d', 0.1),
       treeTeal: this._makeSpriteMat(t.treeTeal),
+      treeOrange: this._makeSpriteMat(t.treeOrange),
+      treeAutumnRed: this._makeSpriteMat(t.treeAutumnRed, '#ff7733', 0.08),
+      treeBirch: this._makeSpriteMat(t.treeBirch),
+      treePine: this._makeSpriteMat(t.treePine),
+      treePineGreen: this._makeSpriteMat(t.treePineGreen),
+      treeCypress: this._makeSpriteMat(t.treeCypress),
+      treeWillow: this._makeSpriteMat(t.treeWillow),
+      treeHoloPalm: this._makeSpriteMat(t.treeHoloPalm, '#5ef5eb', 0.24),
 
-      // Cute Mario-style rounded bushes
+      // 8 Distinct Bushes, Ferns, Mushrooms & Reeds!
       bushMeadow: this._makeSpriteMat(t.bushMeadow),
+      bushBerry: this._makeSpriteMat(t.bushBerry),
       bushSakura: this._makeSpriteMat(t.bushSakura),
+      bushFern: this._makeSpriteMat(t.bushFern),
+      bushLavender: this._makeSpriteMat(t.bushLavender),
+      bushCattail: this._makeSpriteMat(t.bushCattail),
+      bushMushroom: this._makeSpriteMat(t.bushMushroom),
+      bushGlowMoss: this._makeSpriteMat(t.bushGlowMoss, '#53f3e6', 0.32),
 
-      // 2.5D Pixel Flowers & Grass Tufts
+      // 8 Distinct Wildflowers & Grasses!
       flowerRed: this._makeSpriteMat(t.flowerRed),
       flowerGold: this._makeSpriteMat(t.flowerGold, '#ffd54f', 0.22),
       flowerCyan: this._makeSpriteMat(t.flowerCyan, '#53f3e6', 0.42),
       flowerPink: this._makeSpriteMat(t.flowerPink),
+      flowerLavender: this._makeSpriteMat(t.flowerLavender),
+      flowerWhite: this._makeSpriteMat(t.flowerWhite),
       grassTuft: this._makeSpriteMat(t.grassTuft),
+      grassTall: this._makeSpriteMat(t.grassTall),
 
-      // Holographic pixel emblems
+      // Holograms & Volumetric Shafts
       holoCross: this._makeHoloMat(t.holoCross),
       holoSun: this._makeHoloMat(t.holoSun),
       holoHeart: this._makeHoloMat(t.holoHeart),
       holoStar: this._makeHoloMat(t.holoStar),
-
-      // 3D Spatial Volumetric Light Shafts
       lightShaftWarm: new THREE.MeshBasicMaterial({
         map: t.godRayBeam,
         color: '#ffe8a8',
@@ -346,33 +324,53 @@ export class ChunkBuilder {
       }),
     };
 
-    // Custom depth materials so HD-2D painterly trees cast authentic leafy silhouettes!
-    this.treeDepthMats = {
-      oak: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: t.treeOak, alphaTest: 0.45 }),
-      sakura: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: t.treeSakura, alphaTest: 0.45 }),
-      gold: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: t.treeGold, alphaTest: 0.45 }),
-      teal: new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: t.treeTeal, alphaTest: 0.45 }),
+    // Matching alphaTest shadow depth materials for all 12 tree species!
+    const treeTexMap = {
+      oak: t.treeOak,
+      sakura: t.treeSakura,
+      gold: t.treeGold,
+      teal: t.treeTeal,
+      orange: t.treeOrange,
+      autumnRed: t.treeAutumnRed,
+      birch: t.treeBirch,
+      pine: t.treePine,
+      pineGreen: t.treePineGreen,
+      cypress: t.treeCypress,
+      willow: t.treeWillow,
+      holoPalm: t.treeHoloPalm,
     };
+    this.treeDepthMats = {};
+    for (const [k, tex] of Object.entries(treeTexMap)) {
+      this.treeDepthMats[k] = new THREE.MeshDepthMaterial({
+        depthPacking: THREE.RGBADepthPacking,
+        map: tex,
+        alphaTest: 0.45,
+      });
+    }
 
-    // Shared curved/storybook geometries (zero boxy Minecraft aesthetic!)
     this.geoms = {
       unitBox: new THREE.BoxGeometry(1, 1, 1),
-      treeCard: createCrossedSpriteGeometry(4.6, 5.1),
-      bushCard: createCrossedTwoCardGeometry(1.85, 1.55),
-      flowerCard: createCrossedTwoCardGeometry(0.95, 0.95),
+      treeCard: createCrossedSpriteGeometry(4.8, 5.4),
+      cypressCard: createCrossedSpriteGeometry(3.2, 6.2),
+      bushCard: createCrossedTwoCardGeometry(1.9, 1.65),
+      flowerCard: createCrossedTwoCardGeometry(0.98, 0.98),
       waterPlane: new THREE.PlaneGeometry(CHUNK_WORLD_SIZE, CHUNK_WORLD_SIZE, 1, 1),
       crystal: new THREE.OctahedronGeometry(0.68, 0),
+      boulder: new THREE.DodecahedronGeometry(0.85, 0),
       octPillar: new THREE.CylinderGeometry(0.24, 0.28, 3.0, 10),
       towerBody: new THREE.CylinderGeometry(1.15, 1.55, 5.2, 8),
       towerTop: new THREE.CylinderGeometry(0.85, 1.15, 3.2, 8),
       spireRoof: new THREE.ConeGeometry(1.65, 2.7, 8),
-      cottageDome: new THREE.ConeGeometry(2.55, 2.35, 4),
       gazeboDome: new THREE.SphereGeometry(2.2, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
       daisCylinder: new THREE.CylinderGeometry(2.3, 2.6, 0.55, 12),
       archTorus: new THREE.TorusGeometry(2.35, 0.36, 10, 24, Math.PI),
       archNeonRing: new THREE.TorusGeometry(2.05, 0.09, 8, 24, Math.PI),
       haloRing: new THREE.TorusGeometry(1.7, 0.1, 8, 28),
+      wheelRing: new THREE.TorusGeometry(1.35, 0.14, 8, 18),
       lampPole: new THREE.CylinderGeometry(0.08, 0.14, 3.3, 8),
+      logCyl: new THREE.CylinderGeometry(0.32, 0.36, 2.6, 8),
+      hayCyl: new THREE.CylinderGeometry(0.62, 0.62, 1.05, 10),
+      barrelCyl: new THREE.CylinderGeometry(0.32, 0.36, 0.78, 8),
       lanternBulb: new THREE.OctahedronGeometry(0.32, 1),
       holoPlane: new THREE.PlaneGeometry(1.9, 1.9),
       smallSphere: new THREE.SphereGeometry(0.34, 8, 8),
@@ -400,12 +398,7 @@ export class ChunkBuilder {
   }
 
   _makeSpriteMat(tex, emissiveHex = null, emissiveInt = 0) {
-    const opts = {
-      map: tex,
-      alphaTest: 0.45,
-      side: THREE.DoubleSide,
-      roughness: 0.85,
-    };
+    const opts = { map: tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.85 };
     if (emissiveHex) {
       opts.emissive = new THREE.Color(emissiveHex);
       opts.emissiveIntensity = emissiveInt;
@@ -425,7 +418,6 @@ export class ChunkBuilder {
   }
 
   updateAnimatedTextures(dt) {
-    // Gentle shimmering Octopath HD-2D water flow!
     this.tex.water.map.offset.x = (this.tex.water.map.offset.x + dt * 0.045) % 1;
     this.tex.water.map.offset.y = (this.tex.water.map.offset.y + dt * 0.025) % 1;
     this.tex.water.bumpMap.offset.copy(this.tex.water.map.offset);
@@ -443,19 +435,11 @@ export class ChunkBuilder {
     const lightAnchors = [];
     const shaftMeshes = [];
 
-    // 1. Smooth Sculpted Octopath x Mario Heightfield Terrain (1 draw call + optional water plane!)
     this._buildSculptedTerrain(chunkData, group, disposableGeometries);
-
-    // 2. HD-2D Painterly Trees (Octopath Traveler x Super Mario!)
     this._buildPainterlyTrees(chunkData, group);
-
-    // 3. Cute Super Mario Rounded Flowering Bushes
     this._buildBushes(chunkData, group);
-
-    // 4. Swaying 2.5D Wildflowers & Meadow Grass Tufts
     this._buildFlowers(chunkData, group);
 
-    // 5. Redesigned Storybook Architecture & Landmarks
     for (const st of chunkData.structures) {
       this._buildStructure(
         st,
@@ -471,19 +455,8 @@ export class ChunkBuilder {
       );
     }
 
-    // 6. Props (Narnia Lampposts, Cheerful Holo-Signs, Lily Pads)
     for (const pr of chunkData.props) {
-      this._buildProp(
-        pr,
-        pr.lx,
-        pr.y,
-        pr.lz,
-        originX + pr.lx,
-        originZ + pr.lz,
-        group,
-        animables,
-        lightAnchors
-      );
+      this._buildProp(pr, pr.lx, pr.y, pr.lz, originX + pr.lx, originZ + pr.lz, group, animables, lightAnchors);
     }
 
     return {
@@ -508,7 +481,7 @@ export class ChunkBuilder {
     const vertCount = CHUNK_GRID * CHUNK_GRID;
     const positions = new Float32Array(vertCount * 3);
     const uvs = new Float32Array(vertCount * 2);
-    const blends = new Float32Array(vertCount * 2); // x = pathWeight, y = shoreSandWeight
+    const blends = new Float32Array(vertCount * 2);
 
     const step = CHUNK_WORLD_SIZE / CHUNK_SEGMENTS;
     let hasWater = false;
@@ -524,12 +497,10 @@ export class ChunkBuilder {
         positions[idx * 3] = x;
         positions[idx * 3 + 1] = y;
         positions[idx * 3 + 2] = z;
-
         uvs[idx * 2] = x * 0.24;
         uvs[idx * 2 + 1] = z * 0.24;
 
-        // Smooth warm sandy shore mask right near water level
-        const shore = y < WATER_LEVEL + 0.55 ? 1.0 - Math.max(0, (y - WATER_LEVEL) / 0.55) : 0.0;
+        const shore = y < WATER_LEVEL + 0.58 ? 1.0 - Math.max(0, (y - WATER_LEVEL) / 0.58) : 0.0;
         blends[idx * 2] = pathMask[idx] || 0;
         blends[idx * 2 + 1] = shore;
       }
@@ -561,7 +532,6 @@ export class ChunkBuilder {
     terrainMesh.receiveShadow = true;
     group.add(terrainMesh);
 
-    // Add shimmering HD-2D crystal water plane only in chunks that actually have water!
     if (hasWater) {
       const waterMesh = new THREE.Mesh(this.geoms.waterPlane, this.waterMat);
       waterMesh.position.set(CHUNK_WORLD_SIZE * 0.5, WATER_LEVEL, CHUNK_WORLD_SIZE * 0.5);
@@ -574,28 +544,39 @@ export class ChunkBuilder {
     const trees = chunkData.trees;
     if (!trees || !trees.length) return;
 
-    const byKind = { oak: [], sakura: [], gold: [], teal: [] };
+    const byKind = {};
     for (const tr of trees) {
-      if (byKind[tr.kind]) byKind[tr.kind].push(tr);
+      if (!byKind[tr.kind]) byKind[tr.kind] = [];
+      byKind[tr.kind].push(tr);
     }
 
-    const kindMat = {
-      oak: this.mats.treeOak,
-      sakura: this.mats.treeSakura,
-      gold: this.mats.treeGold,
-      teal: this.mats.treeTeal,
+    const kindToMatKey = {
+      oak: 'treeOak',
+      sakura: 'treeSakura',
+      gold: 'treeGold',
+      teal: 'treeTeal',
+      orange: 'treeOrange',
+      autumnRed: 'treeAutumnRed',
+      birch: 'treeBirch',
+      pine: 'treePine',
+      pineGreen: 'treePineGreen',
+      cypress: 'treeCypress',
+      willow: 'treeWillow',
+      holoPalm: 'treeHoloPalm',
     };
 
     const dummy = new THREE.Object3D();
     for (const [kind, list] of Object.entries(byKind)) {
-      if (!list.length) continue;
-      const inst = new THREE.InstancedMesh(this.geoms.treeCard, kindMat[kind], list.length);
+      const mat = this.mats[kindToMatKey[kind]];
+      if (!mat) continue;
+      const geom = kind === 'cypress' ? this.geoms.cypressCard : this.geoms.treeCard;
+      const inst = new THREE.InstancedMesh(geom, mat, list.length);
       inst.castShadow = true;
       inst.receiveShadow = true;
-      inst.customDepthMaterial = this.treeDepthMats[kind];
+      if (this.treeDepthMats[kind]) inst.customDepthMaterial = this.treeDepthMats[kind];
 
       list.forEach((tr, i) => {
-        dummy.position.set(tr.lx, tr.y - 0.14, tr.lz);
+        dummy.position.set(tr.lx, tr.y - 0.16, tr.lz);
         dummy.rotation.set(0, tr.rot || 0, 0);
         dummy.scale.set(tr.scale, tr.scale, tr.scale);
         dummy.updateMatrix();
@@ -609,15 +590,16 @@ export class ChunkBuilder {
   _buildBushes(chunkData, group) {
     const bushes = chunkData.bushes;
     if (!bushes || !bushes.length) return;
-
-    const byKind = { bushMeadow: [], bushSakura: [] };
+    const groups = {};
     for (const b of bushes) {
-      if (byKind[b.kind]) byKind[b.kind].push(b);
+      if (!groups[b.kind]) groups[b.kind] = [];
+      groups[b.kind].push(b);
     }
     const dummy = new THREE.Object3D();
-    for (const [kind, list] of Object.entries(byKind)) {
-      if (!list.length) continue;
-      const inst = new THREE.InstancedMesh(this.geoms.bushCard, this.mats[kind], list.length);
+    for (const [kind, list] of Object.entries(groups)) {
+      const mat = this.mats[kind];
+      if (!mat) continue;
+      const inst = new THREE.InstancedMesh(this.geoms.bushCard, mat, list.length);
       inst.castShadow = false;
       inst.receiveShadow = true;
       list.forEach((b, i) => {
@@ -635,13 +617,11 @@ export class ChunkBuilder {
   _buildFlowers(chunkData, group) {
     const flowers = chunkData.flowers;
     if (!flowers || !flowers.length) return;
-
     const groups = {};
     for (const fl of flowers) {
       if (!groups[fl.kind]) groups[fl.kind] = [];
       groups[fl.kind].push(fl);
     }
-
     const dummy = new THREE.Object3D();
     for (const [kind, list] of Object.entries(groups)) {
       const mat = this.mats[kind];
@@ -649,7 +629,6 @@ export class ChunkBuilder {
       const inst = new THREE.InstancedMesh(this.geoms.flowerCard, mat, list.length);
       inst.castShadow = false;
       inst.receiveShadow = true;
-
       list.forEach((fl, i) => {
         dummy.position.set(fl.lx, fl.y - 0.05, fl.lz);
         dummy.rotation.set(0, (fl.lx * 0.9 + fl.lz * 1.3) % Math.PI, 0);
@@ -698,414 +677,667 @@ export class ChunkBuilder {
   }
 
   _buildStructure(st, wx, wy, wz, worldX, worldZ, parent, animables, lightAnchors, shaftMeshes) {
+    const dna = st.dna || {};
+    const roofMat = this.mats[dna.roof || st.roof] || this.mats.roofGold;
+    const wallMat = this.mats[dna.wall] || this.mats.cottageWall;
+    const awningMat = this.mats[dna.awning] || this.mats.awningCoral;
+    const sc = dna.scale || 1.0;
+
     const g = new THREE.Group();
-    // Sink foundation slightly (-0.18) so buildings sit flush into sculpted hills with zero floating gaps!
-    g.position.set(wx, wy - 0.18, wz);
+    g.position.set(wx, wy - 0.22, wz);
     g.rotation.y = st.rot || 0;
+    g.scale.set(sc, sc, sc);
     parent.add(g);
 
-    if (st.type === 'abbey') {
-      // Grand Octopath x Christendom Rose-Window Abbey Cathedral!
-      // Deep stepped limestone foundation & welcoming front stairs
-      this._addBox(g, 7.2, 1.0, 7.6, 0, 0.35, 0, this.mats.abbeyStone);
-      this._addBox(g, 3.2, 0.55, 1.2, 0, 0.45, 4.1, this.mats.abbeyStone);
-      this._addBox(g, 2.8, 0.3, 1.2, 0, 0.25, 4.65, this.mats.abbeyStone);
+    if (st.type === 'windmill') {
+      // Octopath x Super Mario Hillside Windmill with Spinning Timber Sails!
+      const base = new THREE.Mesh(this.geoms.daisCylinder, this.mats.abbeyStone);
+      base.position.set(0, 0.35, 0);
+      base.scale.set(1.15, 1.4, 1.15);
+      base.castShadow = true;
+      base.receiveShadow = true;
+      g.add(base);
 
-      // Cathedral nave with recessed eaves & carved corner columns
-      this._addBox(g, 5.8, 4.1, 6.0, 0, 2.85, 0, this.mats.abbeyStone);
-      for (const sx of [-3.0, 3.0]) {
-        for (const sz of [-2.8, 0, 2.8]) {
-          const col = new THREE.Mesh(this.geoms.octPillar, this.mats.abbeyStone);
-          col.position.set(sx, 2.75, sz);
-          col.scale.set(1.3, 1.35, 1.3);
-          col.castShadow = true;
-          g.add(col);
+      const body = new THREE.Mesh(this.geoms.towerBody, wallMat === this.mats.alpineTimber ? this.mats.alpineTimber : this.mats.abbeyStone);
+      body.position.set(0, 3.6, 0);
+      body.scale.set(1.32, 1.35, 1.32);
+      body.castShadow = true;
+      g.add(body);
+
+      const cap = new THREE.Mesh(this.geoms.spireRoof, roofMat);
+      cap.position.set(0, 8.15, 0);
+      cap.scale.set(1.2, 1.05, 1.2);
+      cap.castShadow = true;
+      g.add(cap);
+
+      // Cozy wooden door & warm glowing loft window
+      this._addBox(g, 1.15, 1.85, 0.3, 0, 1.5, 1.9, this.mats.warmDoor);
+      this._addBox(g, 0.85, 0.95, 0.25, 0, 4.4, 1.65, this.mats.lanternGlow, false, false);
+
+      // Rotating 4-blade Windmill Hub!
+      const hub = new THREE.Group();
+      hub.position.set(0, 6.1, 1.85);
+      const axle = new THREE.Mesh(this.geoms.smallSphere, this.mats.timber);
+      hub.add(axle);
+      for (let i = 0; i < 4; i++) {
+        const arm = new THREE.Group();
+        arm.rotation.z = (i * Math.PI) / 2;
+        this._addBox(arm, 0.18, 3.8, 0.14, 0, 1.9, 0, this.mats.timber);
+        this._addBox(arm, 0.95, 2.85, 0.06, 0.52, 2.25, 0.05, this.mats.sailCanvas);
+        hub.add(arm);
+      }
+      g.add(hub);
+      animables.push({ kind: 'spinZ', obj: hub, speed: 0.72, phase: wx });
+
+      this._addGlowSprite(g, 0, 4.4, 2.0, 2.2, false);
+      lightAnchors.push({ x: worldX, y: wy + 3.5, z: worldZ + 1.5, color: 0xffd57a, intensity: 4.6, distance: 14 });
+    } else if (st.type === 'bakery') {
+      // Cozy Animal Crossing Village Bakery & Cafe!
+      this._addBox(g, 4.8, 0.6, 4.2, 0, 0.3, 0, this.mats.abbeyStone);
+      this._addBox(g, 4.4, 2.8, 3.8, 0, 1.95, 0, this.mats.cottagePeach);
+      const rL = this._addBox(g, 3.5, 0.32, 4.6, -1.35, 4.35, 0, roofMat);
+      rL.rotation.z = 0.62;
+      const rR = this._addBox(g, 3.5, 0.32, 4.6, 1.35, 4.35, 0, roofMat);
+      rR.rotation.z = -0.62;
+      this._addBox(g, 0.32, 0.32, 4.7, 0, 5.4, 0, this.mats.timber);
+
+      // Wide striped cafe awning + outdoor pastry display counter!
+      const awn = this._addBox(g, 3.8, 0.16, 1.35, 0, 2.75, 2.45, awningMat);
+      awn.rotation.x = 0.3;
+      this._addBox(g, 2.6, 0.85, 0.72, -0.75, 0.95, 2.35, this.mats.timber);
+      // Warm little golden pastries & loaves on counter!
+      this._addBox(g, 0.45, 0.25, 0.35, -1.45, 1.5, 2.35, this.mats.hayGold);
+      this._addBox(g, 0.45, 0.25, 0.35, -0.8, 1.5, 2.35, this.mats.roofPink);
+      this._addBox(g, 0.45, 0.25, 0.35, -0.15, 1.5, 2.35, this.mats.hayGold);
+      // Door + warm oven chimney smoke!
+      this._addBox(g, 1.05, 1.75, 0.2, 1.2, 1.45, 1.92, this.mats.warmDoor);
+      this._addBox(g, 0.88, 2.5, 0.88, -1.35, 4.65, -0.75, this.mats.abbeyStone);
+      const puff = new THREE.Mesh(this.geoms.smallSphere, this.mats.smokePuff);
+      puff.position.set(-1.35, 6.1, -0.75);
+      g.add(puff);
+      animables.push({ kind: 'smoke', obj: puff, baseY: 5.9, baseX: -1.35, phase: wx + wz });
+
+      this._addGlowSprite(g, 0.2, 2.35, 2.55, 2.4, false);
+      lightAnchors.push({ x: worldX, y: wy + 2.4, z: worldZ + 1.5, color: 0xffcc70, intensity: 5.0, distance: 14 });
+    } else if (st.type === 'marketStall') {
+      // Lively Two-Stall Storybook Market Bazaar!
+      for (const offset of [-1.75, 1.75]) {
+        const stG = new THREE.Group();
+        stG.position.set(offset, 0, offset > 0 ? 0.35 : -0.2);
+        stG.rotation.y = offset > 0 ? -0.18 : 0.16;
+        g.add(stG);
+
+        // Wooden counter & 4 corner posts
+        this._addBox(stG, 2.5, 0.95, 1.35, 0, 0.55, 0, this.mats.timber);
+        for (const px of [-1.15, 1.15]) {
+          for (const pz of [-0.58, 0.58]) {
+            this._addBox(stG, 0.14, 2.5, 0.14, px, 1.35, pz, this.mats.timber);
+          }
+        }
+        const canopy = this._addBox(
+          stG,
+          2.85,
+          0.16,
+          1.95,
+          0,
+          2.68,
+          0,
+          offset > 0 ? this.mats.awningGold : awningMat
+        );
+        canopy.rotation.x = 0.22;
+
+        // Colorful produce crates on counter
+        this._addBox(stG, 0.6, 0.35, 0.55, -0.7, 1.2, 0, this.mats.roofPink);
+        this._addBox(stG, 0.6, 0.35, 0.55, 0.0, 1.2, 0, this.mats.hayGold);
+        this._addBox(stG, 0.6, 0.35, 0.55, 0.7, 1.2, 0, this.mats.roofMint);
+        // Hanging glowing stall lantern
+        this._addBox(stG, 0.24, 0.3, 0.24, 0, 2.35, 0.65, this.mats.lanternGlow, false, false);
+        this._addGlowSprite(stG, 0, 2.35, 0.72, 1.8, false);
+      }
+      lightAnchors.push({ x: worldX, y: wy + 2.4, z: worldZ, color: 0xffd778, intensity: 4.8, distance: 13 });
+    } else if (st.type === 'lighthouse') {
+      // Towering Coastal / Hilltop Storybook Lighthouse with Rotating Beacon!
+      const dais = new THREE.Mesh(this.geoms.daisCylinder, this.mats.abbeyStone);
+      dais.position.set(0, 0.4, 0);
+      dais.scale.set(1.1, 1.5, 1.1);
+      dais.castShadow = true;
+      g.add(dais);
+
+      // Striped cylindrical tower tiers
+      const lower = new THREE.Mesh(this.geoms.towerBody, this.mats.creamTrim);
+      lower.position.set(0, 3.4, 0);
+      lower.scale.set(1.15, 1.15, 1.15);
+      lower.castShadow = true;
+      g.add(lower);
+
+      const stripe = new THREE.Mesh(this.geoms.towerTop, roofMat);
+      stripe.position.set(0, 7.2, 0);
+      stripe.scale.set(1.08, 0.85, 1.08);
+      stripe.castShadow = true;
+      g.add(stripe);
+
+      const upper = new THREE.Mesh(this.geoms.towerTop, this.mats.creamTrim);
+      upper.position.set(0, 9.6, 0);
+      upper.scale.set(0.95, 0.75, 0.95);
+      upper.castShadow = true;
+      g.add(upper);
+
+      // Glass lantern gallery + glowing beacon + rotating volumetric beam!
+      const gallery = new THREE.Mesh(this.geoms.daisCylinder, this.mats.darkIron);
+      gallery.position.set(0, 10.85, 0);
+      gallery.scale.set(0.65, 0.5, 0.65);
+      g.add(gallery);
+
+      const lamp = new THREE.Mesh(this.geoms.lanternBulb, this.mats.lanternGlow);
+      lamp.position.set(0, 11.75, 0);
+      lamp.scale.set(2.4, 2.6, 2.4);
+      g.add(lamp);
+
+      const dome = new THREE.Mesh(this.geoms.spireRoof, roofMat);
+      dome.position.set(0, 13.4, 0);
+      dome.scale.set(0.85, 0.72, 0.85);
+      g.add(dome);
+
+      const beamPivot = new THREE.Group();
+      beamPivot.position.set(0, 11.75, 0);
+      const beam = new THREE.Mesh(this.geoms.shaftPlane, this.mats.lightShaftWarm);
+      beam.rotation.z = Math.PI / 2;
+      beam.position.set(5.5, 0, 0);
+      beam.scale.set(0.65, 1.1, 1);
+      beamPivot.add(beam);
+      g.add(beamPivot);
+      animables.push({ kind: 'spinY', obj: beamPivot, speed: 0.85, phase: wx });
+
+      this._addGlowSprite(g, 0, 11.75, 0, 5.5, false);
+      lightAnchors.push({ x: worldX, y: wy + 11.5, z: worldZ, color: 0xffe48c, intensity: 8.5, distance: 26 });
+    } else if (st.type === 'observatory') {
+      // Mario Galaxy x Solarpunk Domed Celestial Observatory!
+      const base = new THREE.Mesh(this.geoms.daisCylinder, this.mats.abbeyStone);
+      base.position.set(0, 0.4, 0);
+      base.scale.set(1.45, 1.5, 1.45);
+      base.castShadow = true;
+      g.add(base);
+
+      const drum = new THREE.Mesh(this.geoms.towerBody, this.mats.cyberTower);
+      drum.position.set(0, 3.0, 0);
+      drum.scale.set(1.9, 0.9, 1.9);
+      drum.castShadow = true;
+      g.add(drum);
+
+      const dome = new THREE.Mesh(this.geoms.gazeboDome, roofMat);
+      dome.position.set(0, 5.1, 0);
+      dome.scale.set(1.38, 1.25, 1.38);
+      dome.castShadow = true;
+      g.add(dome);
+
+      // Gleaming Brass Telescope angled toward the sky!
+      const scope = new THREE.Mesh(this.geoms.logCyl, this.mats.goldMetal);
+      scope.position.set(0, 7.1, 1.8);
+      scope.rotation.x = 0.88;
+      scope.scale.set(1.2, 1.5, 1.2);
+      g.add(scope);
+
+      // Rotating golden celestial armillary ring around dome
+      const ring = new THREE.Mesh(this.geoms.haloRing, this.mats.neonGold);
+      ring.position.set(0, 8.6, 0);
+      ring.rotation.x = 1.1;
+      g.add(ring);
+      animables.push({ kind: 'spinFloat', obj: ring, baseY: 8.6, phase: wx + wz });
+
+      this._addGlowSprite(g, 0, 8.6, 0, 4.2, true);
+      this._addLightShaft(g, 0, 6.8, 0, 1.1, 1.2, true, shaftMeshes);
+      lightAnchors.push({ x: worldX, y: wy + 5.0, z: worldZ, color: 0x78f7ef, intensity: 6.8, distance: 20 });
+    } else if (st.type === 'waterwheelMill') {
+      // Riverbank Timber Millhouse with Spinning Waterwheel!
+      this._addBox(g, 4.6, 0.8, 4.2, 0, 0.4, 0, this.mats.slateStone);
+      this._addBox(g, 4.2, 2.8, 3.6, 0, 2.15, 0, this.mats.alpineTimber);
+      const rL = this._addBox(g, 3.4, 0.32, 4.5, -1.3, 4.4, 0, roofMat);
+      rL.rotation.z = 0.65;
+      const rR = this._addBox(g, 3.4, 0.32, 4.5, 1.3, 4.4, 0, roofMat);
+      rR.rotation.z = -0.65;
+      this._addBox(g, 1.05, 1.75, 0.2, 0, 1.65, 1.85, this.mats.warmDoor);
+
+      // Spinning Wooden Waterwheel mounted on side wall!
+      const wheel = new THREE.Group();
+      wheel.position.set(2.35, 1.65, 0);
+      const rim = new THREE.Mesh(this.geoms.wheelRing, this.mats.timber);
+      rim.rotation.y = Math.PI / 2;
+      wheel.add(rim);
+      for (let i = 0; i < 6; i++) {
+        const spoke = this._addBox(wheel, 0.25, 2.65, 0.14, 0, 0, 0, this.mats.timber);
+        spoke.rotation.x = (i * Math.PI) / 6;
+      }
+      g.add(wheel);
+      animables.push({ kind: 'spinX', obj: wheel, speed: 1.1, phase: wz });
+
+      this._addGlowSprite(g, 0, 2.5, 2.1, 2.2, false);
+      lightAnchors.push({ x: worldX, y: wy + 2.5, z: worldZ, color: 0xffd275, intensity: 4.6, distance: 14 });
+    } else if (st.type === 'watchtower') {
+      // Octopath Medieval Stone & Timber Frontier Lookout Tower!
+      this._addBox(g, 3.4, 4.6, 3.4, 0, 2.3, 0, this.mats.slateStone);
+      this._addBox(g, 4.3, 0.45, 4.3, 0, 4.75, 0, this.mats.timber);
+      // 4 lookout corner posts + pitched watch roof
+      for (const px of [-1.75, 1.75]) {
+        for (const pz of [-1.75, 1.75]) {
+          this._addBox(g, 0.28, 2.4, 0.28, px, 6.1, pz, this.mats.timber);
         }
       }
+      const roof = new THREE.Mesh(this.geoms.spireRoof, roofMat);
+      roof.position.set(0, 8.5, 0);
+      roof.rotation.y = Math.PI / 4;
+      roof.scale.set(1.75, 0.95, 1.75);
+      roof.castShadow = true;
+      g.add(roof);
 
-      // Overhanging Steep Octopath Gable Roof + Exposed Timber Rafter Trim!
-      const roofMat = this.mats[st.roof] || this.mats.roofGold;
+      // Fluttering pennant banner + warm lookout brazier lantern!
+      this._addBox(g, 0.12, 2.1, 0.12, 0, 10.6, 0, this.mats.timber);
+      this._addBox(g, 1.3, 0.55, 0.06, 0.7, 11.2, 0, dna.variant % 2 === 0 ? this.mats.bannerRose : this.mats.bannerSky);
+      this._addBox(g, 0.45, 0.52, 0.45, 0, 5.5, 0, this.mats.lanternGlow, false, false);
+      this._addGlowSprite(g, 0, 5.6, 0, 3.2, false);
+      lightAnchors.push({ x: worldX, y: wy + 5.8, z: worldZ, color: 0xffc864, intensity: 5.8, distance: 17 });
+    } else if (st.type === 'clocktower') {
+      // Storybook Christendom Town-Square Clocktower!
+      this._addBox(g, 4.0, 1.2, 4.0, 0, 0.6, 0, this.mats.abbeyStone);
+      this._addBox(g, 3.2, 7.6, 3.2, 0, 4.8, 0, this.mats.abbeyStone);
+      // 4 Glowing Golden Clock Faces!
+      this._addBox(g, 2.25, 2.25, 0.18, 0, 7.2, 1.62, this.mats.clockFace, false, false);
+      this._addBox(g, 2.25, 2.25, 0.18, 0, 7.2, -1.62, this.mats.clockFace, false, false);
+      this._addBox(g, 0.18, 2.25, 2.25, 1.62, 7.2, 0, this.mats.clockFace, false, false);
+      this._addBox(g, 0.18, 2.25, 2.25, -1.62, 7.2, 0, this.mats.clockFace, false, false);
+
+      const spire = new THREE.Mesh(this.geoms.spireRoof, roofMat);
+      spire.position.set(0, 10.6, 0);
+      spire.rotation.y = Math.PI / 4;
+      spire.scale.set(1.45, 1.5, 1.45);
+      spire.castShadow = true;
+      g.add(spire);
+      this._addBox(g, 0.18, 1.35, 0.18, 0, 13.0, 0, this.mats.goldMetal);
+      this._addBox(g, 0.78, 0.18, 0.18, 0, 13.25, 0, this.mats.goldMetal);
+      this._addGlowSprite(g, 0, 7.3, 1.8, 3.2, false);
+      lightAnchors.push({ x: worldX, y: wy + 7.4, z: worldZ, color: 0xffe082, intensity: 6.2, distance: 18 });
+    } else if (st.type === 'greenhouse') {
+      // Bright Solarpunk x Animal Crossing Botanical Glass Conservatory!
+      const base = new THREE.Mesh(this.geoms.daisCylinder, this.mats.creamTrim);
+      base.position.set(0, 0.55, 0);
+      base.scale.set(1.28, 1.8, 1.28);
+      base.castShadow = true;
+      g.add(base);
+
+      const glass = new THREE.Mesh(this.geoms.gazeboDome, this.mats.glassDome);
+      glass.position.set(0, 0.95, 0);
+      glass.scale.set(1.3, 1.45, 1.3);
+      g.add(glass);
+
+      // Decorative mint ribs & glowing flowers thriving inside the glass dome!
+      for (let i = 0; i < 4; i++) {
+        const rib = new THREE.Mesh(this.geoms.archNeonRing, this.mats.roofMint);
+        rib.position.set(0, 1.0, 0);
+        rib.rotation.y = (i * Math.PI) / 4;
+        rib.scale.set(1.4, 1.5, 1.4);
+        g.add(rib);
+      }
+      const innerBloom = new THREE.Mesh(this.geoms.smallSphere, this.mats.lotusPink);
+      innerBloom.position.set(0, 2.0, 0);
+      innerBloom.scale.set(2.4, 2.1, 2.4);
+      g.add(innerBloom);
+      this._addGlowSprite(g, 0, 2.6, 0, 3.6, true);
+      lightAnchors.push({ x: worldX, y: wy + 2.6, z: worldZ, color: 0x7effe6, intensity: 5.2, distance: 15 });
+    } else if (st.type === 'library') {
+      // Warm Scholarly Christendom / Narnia Scriptorium Library!
+      this._addBox(g, 5.6, 0.7, 4.6, 0, 0.35, 0, this.mats.abbeyStone);
+      this._addBox(g, 5.1, 3.4, 4.1, 0, 2.3, 0, this.mats.abbeyStone);
+      const rL = this._addBox(g, 3.8, 0.35, 5.0, -1.45, 4.9, 0, roofMat);
+      rL.rotation.z = 0.62;
+      const rR = this._addBox(g, 3.8, 0.35, 5.0, 1.45, 4.9, 0, roofMat);
+      rR.rotation.z = -0.62;
+      // Twin tall glowing stained-glass library windows + grand oak door
+      this._addBox(g, 1.2, 2.2, 0.2, -1.45, 2.5, 2.1, this.mats.stainedGlass, false, false);
+      this._addBox(g, 1.2, 2.2, 0.2, 1.45, 2.5, 2.1, this.mats.stainedGlass, false, false);
+      this._addBox(g, 1.25, 2.0, 0.22, 0, 1.65, 2.08, this.mats.warmDoor);
+      this._addGlowSprite(g, 0, 2.7, 2.3, 3.5, false);
+      lightAnchors.push({ x: worldX, y: wy + 2.8, z: worldZ + 1.5, color: 0xffd780, intensity: 5.5, distance: 16 });
+    } else if (st.type === 'wellPlaza') {
+      // Cozy Storybook Wishing-Well & Village Gathering Spot!
+      const curb = new THREE.Mesh(this.geoms.daisCylinder, this.mats.abbeyStone);
+      curb.position.set(0, 0.55, 0);
+      curb.scale.set(0.5, 1.8, 0.5);
+      curb.castShadow = true;
+      g.add(curb);
+      this._addBox(g, 0.22, 2.4, 0.22, -1.05, 1.8, 0, this.mats.timber);
+      this._addBox(g, 0.22, 2.4, 0.22, 1.05, 1.8, 0, this.mats.timber);
+      const rL = this._addBox(g, 1.65, 0.2, 2.55, -0.62, 3.35, 0, roofMat);
+      rL.rotation.z = 0.6;
+      const rR = this._addBox(g, 1.65, 0.2, 2.55, 0.62, 3.35, 0, roofMat);
+      rR.rotation.z = -0.6;
+      this._addBox(g, 0.26, 0.34, 0.26, 0, 2.8, 0, this.mats.lanternGlow, false, false);
+      this._addGlowSprite(g, 0, 2.8, 0, 2.1, false);
+      lightAnchors.push({ x: worldX, y: wy + 2.8, z: worldZ, color: 0xffd578, intensity: 4.0, distance: 12 });
+    } else if (st.type === 'solarGardenPod') {
+      // Positive Cyberpunk Hover-Ring Bio-Pod & Sky-Garden!
+      const pod = new THREE.Mesh(this.geoms.daisCylinder, this.mats.cyberTower);
+      pod.position.set(0, 0.85, 0);
+      pod.scale.set(0.85, 2.6, 0.85);
+      pod.castShadow = true;
+      g.add(pod);
+
+      const ring = new THREE.Mesh(this.geoms.haloRing, this.mats.neonCyan);
+      ring.position.set(0, 2.4, 0);
+      ring.rotation.x = Math.PI / 2;
+      g.add(ring);
+      animables.push({ kind: 'spinFloat', obj: ring, baseY: 2.4, phase: wx });
+
+      const holo = new THREE.Mesh(this.geoms.holoPlane, this.mats[dna.holo] || this.mats.holoSun);
+      holo.position.set(0, 3.6, 0);
+      g.add(holo);
+      animables.push({ kind: 'holo', obj: holo, baseY: 3.6, phase: wz });
+
+      this._addGlowSprite(g, 0, 3.4, 0, 3.4, true);
+      lightAnchors.push({ x: worldX, y: wy + 3.2, z: worldZ, color: 0x6ef7ee, intensity: 5.2, distance: 15 });
+    } else if (st.type === 'abbey') {
+      // Rare Grand Christendom Stained-Glass Abbey Cathedral!
+      this._addBox(g, 7.2, 1.0, 7.6, 0, 0.35, 0, this.mats.abbeyStone);
+      this._addBox(g, 3.2, 0.55, 1.2, 0, 0.45, 4.1, this.mats.abbeyStone);
+      this._addBox(g, 5.8, 4.1, 6.0, 0, 2.85, 0, this.mats.abbeyStone);
       const rLeft = this._addBox(g, 4.3, 0.36, 7.0, -1.68, 5.85, 0, roofMat);
       rLeft.rotation.z = 0.64;
       const rRight = this._addBox(g, 4.3, 0.36, 7.0, 1.68, 5.85, 0, roofMat);
       rRight.rotation.z = -0.64;
-      // Timber gable fascia + golden ridge crest
       this._addBox(g, 0.45, 0.45, 7.2, 0, 7.15, 0, this.mats.goldMetal);
 
-      // Graceful Octagonal Bell Tower & Conical Spire
       const belfry = new THREE.Mesh(this.geoms.towerBody, this.mats.abbeyStone);
       belfry.position.set(0, 6.8, -1.8);
-      belfry.scale.set(1.05, 1.0, 1.05);
       belfry.castShadow = true;
       g.add(belfry);
-
       const spire = new THREE.Mesh(this.geoms.spireRoof, roofMat);
       spire.position.set(0, 10.65, -1.8);
       spire.scale.set(1.05, 1.25, 1.05);
       spire.castShadow = true;
       g.add(spire);
 
-      // Radiant Golden Cross finial
       this._addBox(g, 0.2, 1.6, 0.2, 0, 12.7, -1.8, this.mats.goldMetal);
       this._addBox(g, 0.95, 0.2, 0.2, 0, 12.95, -1.8, this.mats.goldMetal);
-
-      // Luminous Gothic Rose Stained-Glass Windows
       this._addBox(g, 2.4, 2.6, 0.2, 0, 3.55, 3.04, this.mats.stainedGlass, false, false);
       this._addBox(g, 0.2, 2.2, 2.1, 2.94, 3.1, 0, this.mats.stainedGlass, false, false);
       this._addBox(g, 0.2, 2.2, 2.1, -2.94, 3.1, 0, this.mats.stainedGlass, false, false);
-
-      // Arched Entrance Portico with twin warm sanctuary lanterns
       this._addBox(g, 1.5, 2.0, 0.24, 0, 1.85, 3.0, this.mats.warmDoor);
-      for (const sx of [-1.25, 1.25]) {
-        this._addBox(g, 0.28, 0.38, 0.28, sx, 2.45, 3.35, this.mats.lanternGlow, false, false);
-        this._addGlowSprite(g, sx, 2.45, 3.45, 1.8, false);
+      this._addGlowSprite(g, 0, 3.7, 3.35, 4.8, false);
+      this._addLightShaft(g, 0.7, 5.4, 3.6, 1.2, 1.1, false, shaftMeshes);
+      lightAnchors.push({ x: worldX, y: wy + 3.8, z: worldZ + 2.4, color: 0xffd57a, intensity: 7.2, distance: 20 });
+    } else if (st.type === 'cottage') {
+      // Multi-Variant Octopath x Mario Cottage / Chalet / Turret Manor!
+      const isTall = dna.variant === 2;
+      const bodyH = isTall ? 3.8 : 2.7;
+      this._addBox(g, 4.3, 0.65, 3.9, 0, 0.32, 0, this.mats.abbeyStone);
+      this._addBox(g, 3.9, bodyH, 3.5, 0, 0.5 + bodyH * 0.5, 0, wallMat);
+
+      const roofY = bodyH + 1.45;
+      const rL = this._addBox(g, 3.2, 0.3, 4.35, -1.2, roofY, 0, roofMat);
+      rL.rotation.z = 0.68;
+      const rR = this._addBox(g, 3.2, 0.3, 4.35, 1.2, roofY, 0, roofMat);
+      rR.rotation.z = -0.68;
+      this._addBox(g, 0.32, 0.32, 4.48, 0, roofY + 1.0, 0, this.mats.timber);
+
+      // Variant 1: Side garden wing!
+      if (dna.variant === 1) {
+        this._addBox(g, 2.1, 2.1, 2.4, 2.6, 1.35, -0.3, wallMat);
+        const wRoof = this._addBox(g, 2.5, 0.26, 2.8, 2.6, 2.7, -0.3, roofMat);
+        wRoof.rotation.z = -0.35;
+      }
+      // Variant 3: Cute corner storybook turret!
+      if (dna.variant === 3) {
+        const tur = new THREE.Mesh(this.geoms.towerTop, wallMat);
+        tur.position.set(-2.1, 2.3, 1.2);
+        tur.scale.set(0.95, 1.15, 0.95);
+        tur.castShadow = true;
+        g.add(tur);
+        const tCap = new THREE.Mesh(this.geoms.spireRoof, roofMat);
+        tCap.position.set(-2.1, 5.0, 1.2);
+        tCap.scale.set(0.75, 0.85, 0.75);
+        g.add(tCap);
       }
 
-      this._addGlowSprite(g, 0, 3.7, 3.35, 4.8, false);
-      this._addGlowSprite(g, 0, 12.8, -1.8, 2.9, false);
-      this._addLightShaft(g, 0.7, 5.4, 3.6, 1.2, 1.1, false, shaftMeshes);
-
-      lightAnchors.push({
-        x: worldX,
-        y: wy + 3.8,
-        z: worldZ + 2.4,
-        color: 0xffd57a,
-        intensity: 7.2,
-        distance: 20,
-      });
-    } else if (st.type === 'cottage') {
-      // Octopath Traveler Tudor Timber Cottage x Super Mario Cozy Storybook Charm!
-      // Rounded stone foundation skirt
-      this._addBox(g, 4.3, 0.65, 3.9, 0, 0.32, 0, this.mats.abbeyStone);
-      // Warm Tudor plastered timber house
-      this._addBox(g, 3.9, 2.7, 3.5, 0, 1.85, 0, this.mats.cottageWall);
-
-      // Steep overhanging scalloped Mario-storybook pitched roof!
-      const roofMat = this.mats[st.roof] || this.mats.roofPink;
-      const rL = this._addBox(g, 3.2, 0.3, 4.35, -1.2, 4.15, 0, roofMat);
-      rL.rotation.z = 0.68;
-      const rR = this._addBox(g, 3.2, 0.3, 4.35, 1.2, 4.15, 0, roofMat);
-      rR.rotation.z = -0.68;
-      // Timber gable end boards + golden ridge cap
-      this._addBox(g, 0.32, 0.32, 4.48, 0, 5.15, 0, this.mats.timber);
-
-      // Cute arched doorway + striped Mario awning + stone stoop!
       this._addBox(g, 1.1, 1.7, 0.2, 0, 1.45, 1.76, this.mats.warmDoor);
-      this._addBox(g, 0.14, 0.14, 0.28, 0.3, 1.4, 1.82, this.mats.goldMetal);
-      const awning = this._addBox(g, 1.65, 0.16, 0.85, 0, 2.45, 2.1, this.mats.awningCoral);
+      const awning = this._addBox(g, 1.65, 0.16, 0.85, 0, 2.45, 2.1, awningMat);
       awning.rotation.x = 0.35;
-      this._addBox(g, 1.65, 0.32, 0.9, 0, 0.35, 2.15, this.mats.abbeyStone);
-
-      // Cozy glowing porch lantern
       this._addBox(g, 0.26, 0.34, 0.26, 1.0, 2.25, 1.95, this.mats.lanternGlow, false, false);
       this._addGlowSprite(g, 1.0, 2.25, 2.02, 1.9, false);
 
-      // Storybook stone chimney + rising cartoon cloud puffs!
-      this._addBox(g, 0.78, 2.1, 0.78, 1.15, 4.3, -0.65, this.mats.abbeyStone);
-      this._addBox(g, 0.96, 0.22, 0.96, 1.15, 5.4, -0.65, this.mats.timber);
-      const puff = new THREE.Mesh(this.geoms.smallSphere, this.mats.smokePuff);
-      puff.position.set(1.15, 5.8, -0.65);
-      g.add(puff);
-      animables.push({ kind: 'smoke', obj: puff, baseY: 5.5, phase: wx + wz });
-
-      lightAnchors.push({
-        x: worldX,
-        y: wy + 2.3,
-        z: worldZ,
-        color: 0xffcf70,
-        intensity: 4.5,
-        distance: 13,
-      });
+      if (dna.hasChimney !== false) {
+        this._addBox(g, 0.78, 2.1, 0.78, 1.15, roofY + 0.15, -0.65, this.mats.abbeyStone);
+        const puff = new THREE.Mesh(this.geoms.smallSphere, this.mats.smokePuff);
+        puff.position.set(1.15, roofY + 1.6, -0.65);
+        g.add(puff);
+        animables.push({ kind: 'smoke', obj: puff, baseY: roofY + 1.35, baseX: 1.15, phase: wx + wz });
+      }
+      lightAnchors.push({ x: worldX, y: wy + 2.3, z: worldZ, color: 0xffcf70, intensity: 4.5, distance: 13 });
     } else if (st.type === 'cyberArch') {
-      // Graceful Curved Celestial Solarpunk Arch (Mario Galaxy Observatory x Redeemed Cyberpunk!)
-      // Twin fluted octagonal marble columns
       for (const sx of [-2.35, 2.35]) {
-        this._addBox(g, 1.3, 0.7, 1.3, sx, 0.35, 0, this.mats.abbeyStone);
         const col = new THREE.Mesh(this.geoms.octPillar, this.mats.cyberTower);
         col.position.set(sx, 2.05, 0);
         col.scale.set(1.75, 1.05, 1.75);
         col.castShadow = true;
         g.add(col);
       }
-
-      // Curved sculpted celestial arch ring + glowing cyan inner halo!
       const arch = new THREE.Mesh(this.geoms.archTorus, this.mats.cyberTower);
       arch.position.set(0, 3.45, 0);
-      arch.castShadow = true;
       g.add(arch);
-
       const neonArch = new THREE.Mesh(this.geoms.archNeonRing, this.mats.neonCyan);
       neonArch.position.set(0, 3.45, 0);
       g.add(neonArch);
-
-      // Golden keystone sunburst at apex of the curve
-      const apex = new THREE.Mesh(this.geoms.lanternBulb, this.mats.neonGold);
-      apex.position.set(0, 5.85, 0);
-      apex.scale.set(1.2, 1.2, 1.2);
-      g.add(apex);
-
-      // Bobbing luminous pixel-art Hologram suspended inside the graceful arch!
-      const holoMat = this.mats[st.holo] || this.mats.holoCross;
-      const holo = new THREE.Mesh(this.geoms.holoPlane, holoMat);
+      const holo = new THREE.Mesh(this.geoms.holoPlane, this.mats[dna.holo] || this.mats.holoCross);
       holo.position.set(0, 3.15, 0);
       g.add(holo);
-      animables.push({ kind: 'holo', obj: holo, baseY: 3.15, phase: wx * 0.7 + wz });
-
+      animables.push({ kind: 'holo', obj: holo, baseY: 3.15, phase: wx });
       this._addGlowSprite(g, 0, 3.15, 0, 3.8, true);
-      this._addLightShaft(g, 0, 4.6, 0, 0.95, 0.9, true, shaftMeshes);
-
-      lightAnchors.push({
-        x: worldX,
-        y: wy + 3.5,
-        z: worldZ,
-        color: 0x66fff3,
-        intensity: 6.0,
-        distance: 16,
-      });
+      lightAnchors.push({ x: worldX, y: wy + 3.5, z: worldZ, color: 0x66fff3, intensity: 6.0, distance: 16 });
     } else if (st.type === 'cyberSpire') {
-      // Mario Galaxy Comet Observatory x Bright Solarpunk Sanctum Spire!
       const baseDais = new THREE.Mesh(this.geoms.daisCylinder, this.mats.abbeyStone);
       baseDais.position.set(0, 0.35, 0);
       baseDais.scale.set(1.25, 1.4, 1.25);
-      baseDais.castShadow = true;
-      baseDais.receiveShadow = true;
       g.add(baseDais);
-
       const lower = new THREE.Mesh(this.geoms.towerBody, this.mats.cyberTower);
       lower.position.set(0, 3.2, 0);
       lower.scale.set(1.3, 1.1, 1.3);
       lower.castShadow = true;
       g.add(lower);
-
       const upper = new THREE.Mesh(this.geoms.towerTop, this.mats.cyberTower);
       upper.position.set(0, 7.3, 0);
       upper.scale.set(1.15, 1.1, 1.15);
       upper.castShadow = true;
       g.add(upper);
-
-      // Glowing celestial rings around the spire waist
-      const r1 = new THREE.Mesh(this.geoms.haloRing, this.mats.neonCyan);
-      r1.position.set(0, 5.7, 0);
-      r1.rotation.x = Math.PI / 2;
-      r1.scale.set(1.05, 1.05, 1.05);
-      g.add(r1);
-
-      // Rotating twin golden armillary halo rings at crown!
       const halo = new THREE.Mesh(this.geoms.haloRing, this.mats.neonGold);
       halo.position.set(0, 10.6, 0);
       halo.rotation.x = Math.PI / 2.6;
       g.add(halo);
       animables.push({ kind: 'spinFloat', obj: halo, baseY: 10.6, phase: wx });
-
       const beacon = new THREE.Mesh(this.geoms.crystal, this.mats.crystalMat);
       beacon.position.set(0, 10.7, 0);
       beacon.scale.set(1.05, 1.55, 1.05);
       g.add(beacon);
       animables.push({ kind: 'crystal', obj: beacon, baseY: 10.7, phase: wz });
-
-      const holo = new THREE.Mesh(this.geoms.holoPlane, this.mats[st.holo] || this.mats.holoStar);
-      holo.position.set(0, 3.5, 2.25);
-      g.add(holo);
-      animables.push({ kind: 'holo', obj: holo, baseY: 3.5, phase: wx + 1.4 });
-
       this._addGlowSprite(g, 0, 10.7, 0, 5.4, true);
       this._addLightShaft(g, 0, 8.2, 0, 1.35, 1.4, true, shaftMeshes);
-
-      lightAnchors.push({
-        x: worldX,
-        y: wy + 5.8,
-        z: worldZ,
-        color: 0x73f7ef,
-        intensity: 7.5,
-        distance: 22,
-      });
+      lightAnchors.push({ x: worldX, y: wy + 5.8, z: worldZ, color: 0x73f7ef, intensity: 7.5, distance: 22 });
     } else if (st.type === 'crystalShrine') {
-      // Circular Zelda x Narnia Ancient Sanctuary Dais!
       const dais = new THREE.Mesh(this.geoms.daisCylinder, this.mats.abbeyStone);
       dais.position.set(0, 0.32, 0);
-      dais.castShadow = true;
-      dais.receiveShadow = true;
       g.add(dais);
-
-      // Ring of 6 carved sacred standing stones tipped with warm golden light
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2;
-        const px = Math.cos(ang) * 1.95;
-        const pz = Math.sin(ang) * 1.95;
         const p = new THREE.Mesh(this.geoms.octPillar, this.mats.abbeyStone);
-        p.position.set(px, 1.1, pz);
+        p.position.set(Math.cos(ang) * 1.95, 1.1, Math.sin(ang) * 1.95);
         p.scale.set(0.85, 0.52, 0.85);
-        p.castShadow = true;
         g.add(p);
-
-        const cap = new THREE.Mesh(this.geoms.lanternBulb, this.mats.neonGold);
-        cap.position.set(px, 1.95, pz);
-        cap.scale.set(0.5, 0.5, 0.5);
-        g.add(cap);
       }
-
       const cry = new THREE.Mesh(this.geoms.crystal, this.mats.crystalMat);
       cry.position.set(0, 2.75, 0);
       cry.scale.set(1.0, 1.65, 1.0);
       g.add(cry);
-      animables.push({ kind: 'crystal', obj: cry, baseY: 2.75, phase: wx * 1.1 + wz });
-
+      animables.push({ kind: 'crystal', obj: cry, baseY: 2.75, phase: wx });
       this._addGlowSprite(g, 0, 2.75, 0, 3.8, true);
       this._addLightShaft(g, 0, 4.6, 0, 0.8, 1.0, true, shaftMeshes);
-
-      lightAnchors.push({
-        x: worldX,
-        y: wy + 2.8,
-        z: worldZ,
-        color: 0x5ff7ec,
-        intensity: 6.0,
-        distance: 16,
-      });
+      lightAnchors.push({ x: worldX, y: wy + 2.8, z: worldZ, color: 0x5ff7ec, intensity: 6.0, distance: 16 });
     } else if (st.type === 'stoneArch') {
-      // Curved Ancient Narnia / Zelda Forest Sanctuary Arch!
       for (const sx of [-2.1, 2.1]) {
         const col = new THREE.Mesh(this.geoms.octPillar, this.mats.abbeyStone);
         col.position.set(sx, 1.6, 0);
         col.scale.set(1.8, 1.1, 1.8);
-        col.castShadow = true;
         g.add(col);
       }
       const arch = new THREE.Mesh(this.geoms.archTorus, this.mats.abbeyStone);
       arch.position.set(0, 3.1, 0);
       arch.scale.set(0.9, 0.9, 1.05);
-      arch.castShadow = true;
       g.add(arch);
-
-      const keystone = new THREE.Mesh(this.geoms.lanternBulb, this.mats.neonGold);
-      keystone.position.set(0, 5.25, 0);
-      keystone.scale.set(1.1, 1.1, 1.1);
-      g.add(keystone);
       this._addGlowSprite(g, 0, 5.25, 0, 2.8, false);
     } else if (st.type === 'bellPavilion') {
-      // Storybook Circular Bell Gazebo (Super Mario Peach's Gardens x Christendom!)
       const dais = new THREE.Mesh(this.geoms.daisCylinder, this.mats.abbeyStone);
       dais.position.set(0, 0.35, 0);
       dais.scale.set(1.1, 1.1, 1.1);
-      dais.castShadow = true;
-      dais.receiveShadow = true;
       g.add(dais);
-
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2;
         const p = new THREE.Mesh(this.geoms.octPillar, this.mats.creamTrim);
         p.position.set(Math.cos(ang) * 1.9, 1.95, Math.sin(ang) * 1.9);
         p.scale.set(0.75, 1.05, 0.75);
-        p.castShadow = true;
         g.add(p);
       }
-
-      // Rounded scalloped parasol dome roof!
-      const dome = new THREE.Mesh(this.geoms.gazeboDome, this.mats[st.roof] || this.mats.roofMint);
+      const dome = new THREE.Mesh(this.geoms.gazeboDome, roofMat);
       dome.position.set(0, 3.35, 0);
       dome.scale.set(1.22, 1.15, 1.22);
       dome.castShadow = true;
       g.add(dome);
-
-      // Gleaming golden hanging bell + cross finial
       const bell = new THREE.Mesh(this.geoms.spireRoof, this.mats.goldMetal);
       bell.position.set(0, 2.45, 0);
       bell.scale.set(0.28, 0.28, 0.28);
       g.add(bell);
-      this._addBox(g, 0.14, 0.9, 0.14, 0, 6.2, 0, this.mats.goldMetal);
-      this._addBox(g, 0.52, 0.14, 0.14, 0, 6.38, 0, this.mats.goldMetal);
       this._addGlowSprite(g, 0, 2.55, 0, 2.9, false);
-
-      lightAnchors.push({
-        x: worldX,
-        y: wy + 2.7,
-        z: worldZ,
-        color: 0xffe082,
-        intensity: 5.0,
-        distance: 15,
-      });
+      lightAnchors.push({ x: worldX, y: wy + 2.7, z: worldZ, color: 0xffe082, intensity: 5.0, distance: 15 });
     }
   }
 
   _buildProp(pr, wx, wy, wz, worldX, worldZ, parent, animables, lightAnchors) {
+    const g = new THREE.Group();
+    g.position.set(wx, wy - 0.1, wz);
+    g.rotation.y = pr.rot || 0;
+    const sc = pr.scale || 1.0;
+    parent.add(g);
+
     if (pr.type === 'lamppost') {
-      // Iconic C.S. Lewis Narnia Lamppost (ornate iron + warm glowing lantern crystal!)
-      const g = new THREE.Group();
-      g.position.set(wx, wy - 0.12, wz);
-      parent.add(g);
-
-      const base = new THREE.Mesh(this.geoms.daisCylinder, this.mats.darkIron);
-      base.position.set(0, 0.18, 0);
-      base.scale.set(0.16, 0.7, 0.16);
-      g.add(base);
-
       const pole = new THREE.Mesh(this.geoms.lampPole, this.mats.darkIron);
       pole.position.set(0, 1.85, 0);
       pole.castShadow = true;
       g.add(pole);
-
       this._addBox(g, 0.78, 0.1, 0.1, 0, 3.0, 0, this.mats.darkIron);
       const bulb = new THREE.Mesh(this.geoms.lanternBulb, this.mats.lanternGlow);
       bulb.position.set(0, 3.65, 0);
       bulb.scale.set(1.05, 1.25, 1.05);
       g.add(bulb);
-
-      const cap = new THREE.Mesh(this.geoms.spireRoof, this.mats.darkIron);
-      cap.position.set(0, 4.18, 0);
-      cap.scale.set(0.24, 0.16, 0.24);
-      g.add(cap);
-
       this._addGlowSprite(g, 0, 3.65, 0, 3.1, false);
-
-      lightAnchors.push({
-        x: worldX,
-        y: wy + 3.7,
-        z: worldZ,
-        color: 0xffcb66,
-        intensity: 6.2,
-        distance: 16,
-      });
+      lightAnchors.push({ x: worldX, y: wy + 3.7, z: worldZ, color: 0xffcb66, intensity: 6.0, distance: 16 });
+    } else if (pr.type === 'lanternPost') {
+      this._addBox(g, 0.18, 2.7, 0.18, 0, 1.35, 0, this.mats.timber);
+      this._addBox(g, 0.9, 0.14, 0.14, 0.35, 2.55, 0, this.mats.timber);
+      this._addBox(g, 0.32, 0.42, 0.32, 0.65, 2.15, 0, this.mats.lanternGlow, false, false);
+      this._addGlowSprite(g, 0.65, 2.15, 0, 2.3, false);
+      lightAnchors.push({ x: worldX, y: wy + 2.3, z: worldZ, color: 0xffd272, intensity: 4.5, distance: 13 });
+    } else if (pr.type === 'boulder') {
+      const rock = new THREE.Mesh(this.geoms.boulder, this.mats.mossRock);
+      rock.position.set(0, 0.45 * sc, 0);
+      rock.scale.set(sc * 1.25, sc * 0.85, sc * 1.05);
+      rock.castShadow = true;
+      rock.receiveShadow = true;
+      g.add(rock);
+      const moss = new THREE.Mesh(this.geoms.boulder, this.mats.mossCap);
+      moss.position.set(0.08, 0.72 * sc, 0);
+      moss.scale.set(sc * 0.9, sc * 0.45, sc * 0.8);
+      g.add(moss);
+    } else if (pr.type === 'cairn') {
+      // Stacked alpine trail cairn stones!
+      for (let i = 0; i < 3; i++) {
+        const s = (0.72 - i * 0.18) * sc;
+        const st = new THREE.Mesh(this.geoms.boulder, this.mats.mossRock);
+        st.position.set(0, 0.28 + i * 0.48 * sc, 0);
+        st.scale.set(s * 1.15, s * 0.62, s);
+        st.castShadow = true;
+        g.add(st);
+      }
+    } else if (pr.type === 'fallenLog') {
+      const log = new THREE.Mesh(this.geoms.logCyl, this.mats.timber);
+      log.rotation.z = Math.PI / 2;
+      log.position.set(0, 0.32, 0);
+      log.scale.set(sc, sc, sc);
+      log.castShadow = true;
+      g.add(log);
+    } else if (pr.type === 'bench') {
+      this._addBox(g, 1.9, 0.14, 0.62, 0, 0.62, 0, this.mats.timber);
+      this._addBox(g, 1.9, 0.52, 0.12, 0, 1.02, -0.26, this.mats.timber);
+      this._addBox(g, 0.14, 0.6, 0.56, -0.78, 0.3, 0, this.mats.darkIron);
+      this._addBox(g, 0.14, 0.6, 0.56, 0.78, 0.3, 0, this.mats.darkIron);
+    } else if (pr.type === 'signpost') {
+      this._addBox(g, 0.16, 2.1, 0.16, 0, 1.05, 0, this.mats.timber);
+      this._addBox(g, 1.15, 0.34, 0.1, 0.3, 1.75, 0.06, this.mats.creamTrim);
+      this._addBox(g, 1.05, 0.32, 0.1, -0.25, 1.32, -0.06, this.mats.creamTrim);
+    } else if (pr.type === 'crates') {
+      this._addBox(g, 0.78, 0.78, 0.78, -0.35, 0.42, 0, this.mats.timber);
+      const brl = new THREE.Mesh(this.geoms.barrelCyl, this.mats.warmDoor);
+      brl.position.set(0.45, 0.42, 0.15);
+      brl.castShadow = true;
+      g.add(brl);
+      this._addBox(g, 0.52, 0.32, 0.52, -0.32, 0.96, 0, this.mats.roofPink);
+    } else if (pr.type === 'hayBale') {
+      const h1 = new THREE.Mesh(this.geoms.hayCyl, this.mats.hayGold);
+      h1.rotation.z = Math.PI / 2;
+      h1.position.set(0, 0.6, 0);
+      h1.castShadow = true;
+      g.add(h1);
+      const h2 = new THREE.Mesh(this.geoms.hayCyl, this.mats.hayGold);
+      h2.rotation.z = Math.PI / 2;
+      h2.position.set(0.35, 0.6, 1.15);
+      h2.rotation.y = 0.4;
+      g.add(h2);
+    } else if (pr.type === 'planter') {
+      this._addBox(g, 1.6, 0.58, 0.95, 0, 0.32, 0, this.mats.abbeyStone);
+      this._addBox(g, 1.4, 0.32, 0.75, 0, 0.72, 0, this.mats.mossCap);
+      this._addBox(g, 0.25, 0.25, 0.25, -0.4, 0.96, 0, this.mats.roofPink);
+      this._addBox(g, 0.25, 0.25, 0.25, 0.1, 0.96, 0.1, this.mats.hayGold);
+      this._addBox(g, 0.25, 0.25, 0.25, 0.45, 0.96, -0.05, this.mats.roofLavender);
+    } else if (pr.type === 'crystalCluster') {
+      for (let i = 0; i < 3; i++) {
+        const c = new THREE.Mesh(this.geoms.crystal, this.mats.crystalMat);
+        c.position.set((i - 1) * 0.42, 0.55 + (i === 1 ? 0.3 : 0), (i % 2) * 0.2);
+        c.scale.set(0.42, 0.95 + (i === 1 ? 0.4 : 0), 0.42);
+        c.rotation.z = (i - 1) * 0.25;
+        g.add(c);
+      }
+      this._addGlowSprite(g, 0, 1.1, 0, 2.4, true);
     } else if (pr.type === 'holoSign') {
-      const g = new THREE.Group();
-      g.position.set(wx, wy - 0.1, wz);
-      parent.add(g);
-
       const ped = new THREE.Mesh(this.geoms.daisCylinder, this.mats.cyberTower);
       ped.position.set(0, 0.3, 0);
       ped.scale.set(0.24, 1.0, 0.24);
       g.add(ped);
-
-      const ring = new THREE.Mesh(this.geoms.haloRing, this.mats.neonCyan);
-      ring.position.set(0, 0.65, 0);
-      ring.rotation.x = Math.PI / 2;
-      ring.scale.set(0.28, 0.28, 0.28);
-      g.add(ring);
-
       const holo = new THREE.Mesh(this.geoms.holoPlane, this.mats[pr.holo] || this.mats.holoSun);
       holo.position.set(0, 2.05, 0);
       holo.scale.set(0.88, 0.88, 1);
       g.add(holo);
       animables.push({ kind: 'holo', obj: holo, baseY: 2.05, phase: wx + wz * 1.5 });
       this._addGlowSprite(g, 0, 2.05, 0, 2.5, true);
-
-      lightAnchors.push({
-        x: worldX,
-        y: wy + 2.1,
-        z: worldZ,
-        color: 0x73f7ef,
-        intensity: 4.2,
-        distance: 12,
-      });
-    } else if (pr.type === 'lilyPad') {
-      const g = new THREE.Group();
-      g.position.set(wx, wy, wz);
-      g.rotation.y = pr.rot || 0;
+      lightAnchors.push({ x: worldX, y: wy + 2.1, z: worldZ, color: 0x73f7ef, intensity: 4.2, distance: 12 });
+    } else if (pr.type === 'lilyPad' || pr.type === 'waterLantern') {
+      g.position.y = wy;
       const pad = new THREE.Mesh(this.geoms.lilyDisc, this.mats.lilyPad);
       g.add(pad);
-      const lotus = new THREE.Mesh(this.geoms.smallSphere, this.mats.lotusPink);
-      lotus.position.set(0.08, 0.14, 0.04);
-      lotus.scale.set(0.55, 0.42, 0.55);
-      g.add(lotus);
-      parent.add(g);
+      if (pr.type === 'waterLantern') {
+        const bulb = new THREE.Mesh(this.geoms.lanternBulb, this.mats.lanternGlow);
+        bulb.position.set(0, 0.28, 0);
+        bulb.scale.set(0.75, 0.85, 0.75);
+        g.add(bulb);
+        this._addGlowSprite(g, 0, 0.35, 0, 1.9, false);
+      } else {
+        const lotus = new THREE.Mesh(this.geoms.smallSphere, this.mats.lotusPink);
+        lotus.position.set(0.08, 0.14, 0.04);
+        lotus.scale.set(0.55, 0.42, 0.55);
+        g.add(lotus);
+      }
     }
   }
 }

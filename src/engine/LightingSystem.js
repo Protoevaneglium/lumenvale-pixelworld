@@ -347,9 +347,9 @@ export class LightingSystem {
     for (let i = 0; i < 20; i++) {
       const sp = new THREE.Sprite(this.cloudMat);
       const angle = (i / 20) * Math.PI * 2;
-      const dist = 56 + (i % 4) * 32;
-      const y = 36 + (i % 3) * 9;
-      const wScale = 22 + (i % 4) * 5;
+      const dist = 62 + (i % 4) * 34;
+      const y = 48 + (i % 3) * 10;
+      const wScale = 24 + (i % 4) * 6;
       sp.position.set(Math.cos(angle) * dist, y, Math.sin(angle) * dist);
       sp.scale.set(wScale, wScale * 0.5, 1);
       this.cloudGroup.add(sp);

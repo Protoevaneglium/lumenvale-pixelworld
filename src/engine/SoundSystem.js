@@ -52,6 +52,26 @@ const BIOME_HARMONIES = {
       { name: 'Cadd9',  bass: [48, 55], tones: [1, 3, 4, 7, 9, 10], next: [0, 1, 2] },
     ],
   },
+  HIGHLAND_PEAKS: {
+    // Soaring A Major / Alpine Cathedral Majesty
+    scale: [57, 59, 61, 64, 66, 68, 69, 71, 73, 76, 78, 80, 81], // A3..A5
+    chords: [
+      { name: 'Amaj9', bass: [45, 52], tones: [0, 2, 3, 5, 6, 8], next: [1, 2, 3] },
+      { name: 'Dmaj9', bass: [50, 57], tones: [1, 2, 4, 6, 7, 10], next: [0, 3, 2] },
+      { name: 'F#m9',  bass: [42, 49], tones: [0, 2, 4, 5, 7, 9], next: [1, 3, 0] },
+      { name: 'Eadd9', bass: [40, 47], tones: [1, 3, 5, 7, 9, 11], next: [0, 2, 1] },
+    ],
+  },
+  BLOSSOM_ORCHARD: {
+    // Warm Eb Major / Joyful Storybook Pastel
+    scale: [63, 65, 67, 70, 72, 74, 75, 77, 79, 82, 84, 86, 87], // Eb4..Eb6
+    chords: [
+      { name: 'Ebmaj9', bass: [51, 58], tones: [0, 2, 3, 5, 6, 8], next: [1, 2, 3] },
+      { name: 'Abmaj9', bass: [44, 51], tones: [1, 2, 4, 6, 7, 10], next: [0, 3, 2] },
+      { name: 'Cm9',    bass: [48, 55], tones: [0, 2, 4, 5, 7, 9], next: [1, 3, 0] },
+      { name: 'Bbadd9', bass: [46, 53], tones: [1, 3, 5, 7, 9, 11], next: [0, 2, 1] },
+    ],
+  },
 };
 
 export class SoundSystem {

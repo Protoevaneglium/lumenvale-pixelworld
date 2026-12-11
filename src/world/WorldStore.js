@@ -3,10 +3,10 @@
 // and streamed back identically whenever the player returns.
 
 const DB_NAME = 'LumenvalePixelWorldDB';
-const DB_VERSION = 2; // Upgraded cleanly for sculpted v2 world terrain
+const DB_VERSION = 3; // Upgraded cleanly for v3 dramatic mountains/valleys/rivers & expanded asset variety
 const STORE_CHUNKS = 'chunks';
 const STORE_META = 'meta';
-export const CHUNK_SCHEMA_VERSION = 2;
+export const CHUNK_SCHEMA_VERSION = 3;
 
 export function chunkKey(cx, cz) {
   return `${cx},${cz}`;

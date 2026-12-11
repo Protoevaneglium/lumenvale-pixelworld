@@ -84,7 +84,7 @@ export class WorldStreamer {
       }
     }
 
-    // Animate bobbing crystals, holograms, chimney smoke across active chunks
+    // Animate windmills, waterwheels, lighthouse beams, crystals, holograms & chimney smoke!
     for (const chunk of this.activeChunks.values()) {
       for (const a of chunk.animables) {
         if (a.kind === 'holo') {
@@ -96,12 +96,18 @@ export class WorldStreamer {
         } else if (a.kind === 'spinFloat') {
           a.obj.position.y = a.baseY + Math.sin(elapsed * 1.8 + a.phase) * 0.14;
           a.obj.rotation.z = elapsed * 0.9 + a.phase;
+        } else if (a.kind === 'spinZ') {
+          a.obj.rotation.z = -elapsed * (a.speed || 0.7) + a.phase;
+        } else if (a.kind === 'spinY') {
+          a.obj.rotation.y = elapsed * (a.speed || 0.85) + a.phase;
+        } else if (a.kind === 'spinX') {
+          a.obj.rotation.x = elapsed * (a.speed || 1.0) + a.phase;
         } else if (a.kind === 'smoke') {
           const cycle = (elapsed * 0.42 + a.phase * 0.3) % 1.0;
           a.obj.position.y = a.baseY + cycle * 2.1;
           const sc = 0.45 + cycle * 0.95;
           a.obj.scale.set(sc, sc, sc);
-          a.obj.position.x = 1.05 + Math.sin(elapsed * 1.4 + a.phase) * 0.22 * cycle;
+          a.obj.position.x = (a.baseX !== undefined ? a.baseX : 1.15) + Math.sin(elapsed * 1.4 + a.phase) * 0.22 * cycle;
         }
       }
     }

@@ -179,9 +179,11 @@ export class WorldHUD {
         </div>
         <div class="atlas-legend">
           <span class="legend-item"><span class="legend-swatch" style="background:#77dc6f"></span>Abbey</span>
-          <span class="legend-item"><span class="legend-swatch" style="background:#4ac28a"></span>Lantern Woods</span>
-          <span class="legend-item"><span class="legend-swatch" style="background:#69e8e2"></span>Neon Sanctum</span>
-          <span class="legend-item"><span class="legend-swatch" style="background:#5ad1f5"></span>Crystal Springs</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#ff9ec4"></span>Orchard</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#3eb882"></span>Woods</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#b7cee8"></span>Highlands</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#69e8e2"></span>Neon</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#5ad1f5"></span>Springs</span>
         </div>
       </div>
 
