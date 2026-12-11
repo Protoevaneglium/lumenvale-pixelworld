@@ -1,8 +1,7 @@
-// First-class Android & Mobile Touch Controls:
-// - Floating Left Virtual Thumbstick (360° planar glide + auto-boost at outer rim)
-// - Right-side touch drag to smoothly orbit & tilt the 2.5D camera
-// - Two-finger pinch anywhere on the canvas to zoom smoothly
-// - Compact quick-action touch buttons (Bird's-Eye, Cycle Sky, Origin)
+// Clean Android & Mobile Touch Controls:
+// - Floating Left Virtual Thumbstick (360° walking + auto-jog at outer rim)
+// - Right-side finger drag for non-inverted eye-level FPS look
+// (All switches & toggles live cleanly inside the Options menu!)
 
 export function isTouchDevice() {
   return (
@@ -13,7 +12,7 @@ export function isTouchDevice() {
 }
 
 export class TouchControls {
-  constructor(hudRoot, canvas, { onToggleSound, onCycleSky, onGoHome }) {
+  constructor(hudRoot, canvas) {
     this.hudRoot = hudRoot;
     this.canvas = canvas;
     this.enabled = isTouchDevice();
@@ -24,21 +23,19 @@ export class TouchControls {
     this.boost = false;
     this.orbitDeltaX = 0;
     this.orbitDeltaY = 0;
-    this.pinchDelta = 0;
 
     this._stickTouchId = null;
     this._stickOrigin = { x: 0, y: 0 };
     this._stickMaxR = 46;
 
     this._canvasTouches = new Map();
-    this._lastPinchDist = null;
 
-    this._buildUI({ onToggleSound, onCycleSky, onGoHome });
+    this._buildUI();
     this._bindCanvasGestures();
     this._syncVisibility();
   }
 
-  _buildUI({ onToggleSound, onCycleSky, onGoHome }) {
+  _buildUI() {
     this.layer = document.createElement('div');
     this.layer.className = 'touch-layer';
     this.layer.innerHTML = `
@@ -47,30 +44,11 @@ export class TouchControls {
           <div class="touch-stick-knob" id="touch-stick-knob"></div>
         </div>
       </div>
-      <div class="touch-actions">
-        <button class="touch-fab" id="touch-sound" aria-label="Toggle Sound">🔊</button>
-        <button class="touch-fab" id="touch-sky" aria-label="Cycle Sky">🌅</button>
-        <button class="touch-fab" id="touch-home" aria-label="Origin">⛪</button>
-      </div>
     `;
     this.hudRoot.appendChild(this.layer);
 
     this.stickZone = this.layer.querySelector('#touch-stick-zone');
     this.stickKnob = this.layer.querySelector('#touch-stick-knob');
-    this.soundBtn = this.layer.querySelector('#touch-sound');
-
-    this.soundBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (onToggleSound) onToggleSound();
-    });
-    this.layer.querySelector('#touch-sky').addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (onCycleSky) onCycleSky();
-    });
-    this.layer.querySelector('#touch-home').addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (onGoHome) onGoHome();
-    });
 
     this.stickZone.addEventListener(
       'touchstart',
@@ -149,7 +127,6 @@ export class TouchControls {
     this.canvas.addEventListener(
       'touchstart',
       (e) => {
-        // Reveal touch layer automatically on first touch (helpful on hybrid touchscreens)
         if (!this.enabled) {
           this.enabled = true;
           this._syncVisibility();
@@ -157,10 +134,6 @@ export class TouchControls {
         for (const t of e.changedTouches) {
           if (t.identifier === this._stickTouchId) continue;
           this._canvasTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
-        }
-        if (this._canvasTouches.size === 2) {
-          const pts = Array.from(this._canvasTouches.values());
-          this._lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         }
       },
       { passive: true }
@@ -172,29 +145,13 @@ export class TouchControls {
         if (this._canvasTouches.size > 0) {
           e.preventDefault();
         }
-        if (this._canvasTouches.size === 1) {
-          for (const t of e.changedTouches) {
-            const prev = this._canvasTouches.get(t.identifier);
-            if (!prev) continue;
-            this.orbitDeltaX += t.clientX - prev.x;
-            this.orbitDeltaY += t.clientY - prev.y;
-            prev.x = t.clientX;
-            prev.y = t.clientY;
-          }
-        } else if (this._canvasTouches.size >= 2) {
-          for (const t of e.changedTouches) {
-            const prev = this._canvasTouches.get(t.identifier);
-            if (prev) {
-              prev.x = t.clientX;
-              prev.y = t.clientY;
-            }
-          }
-          const pts = Array.from(this._canvasTouches.values());
-          const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-          if (this._lastPinchDist !== null) {
-            this.pinchDelta += this._lastPinchDist - dist;
-          }
-          this._lastPinchDist = dist;
+        for (const t of e.changedTouches) {
+          const prev = this._canvasTouches.get(t.identifier);
+          if (!prev) continue;
+          this.orbitDeltaX += t.clientX - prev.x;
+          this.orbitDeltaY += t.clientY - prev.y;
+          prev.x = t.clientX;
+          prev.y = t.clientY;
         }
       },
       { passive: false }
@@ -204,18 +161,9 @@ export class TouchControls {
       for (const t of e.changedTouches) {
         this._canvasTouches.delete(t.identifier);
       }
-      if (this._canvasTouches.size < 2) {
-        this._lastPinchDist = null;
-      }
     };
     this.canvas.addEventListener('touchend', endCanvasTouch, { passive: true });
     this.canvas.addEventListener('touchcancel', endCanvasTouch, { passive: true });
-  }
-
-  setSoundMuted(muted) {
-    if (this.soundBtn) {
-      this.soundBtn.textContent = muted ? '🔇' : '🔊';
-    }
   }
 
   setHiddenForGamepad(hidden) {
@@ -231,11 +179,9 @@ export class TouchControls {
     const out = {
       orbitX: this.orbitDeltaX,
       orbitY: this.orbitDeltaY,
-      pinch: this.pinchDelta,
     };
     this.orbitDeltaX = 0;
     this.orbitDeltaY = 0;
-    this.pinchDelta = 0;
     return out;
   }
 }

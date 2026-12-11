@@ -157,10 +157,12 @@ export class WorldStreamer {
   }
 
   // Bilinearly sample smooth sculpted terrain elevation at any world (x, z)
-  sampleElevationAt(worldX, worldZ) {
+  _sampleRawHeightAndPath(worldX, worldZ) {
     const { cx, cz } = this.worldToChunk(worldX, worldZ);
     const chunk = this.store.get(cx, cz);
-    if (!chunk || !chunk.heights) return 1.8;
+    if (!chunk || !chunk.heights) {
+      return { h: 1.8, pathW: 0, slope: 0, biomeId: 'ABBEY_MEADOW' };
+    }
     const lx = worldX - cx * CHUNK_WORLD_SIZE;
     const lz = worldZ - cz * CHUNK_WORLD_SIZE;
     const fx = Math.max(0, Math.min(CHUNK_SEGMENTS - 0.001, (lx / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
@@ -169,13 +171,44 @@ export class WorldStreamer {
     const z0 = Math.floor(fz);
     const tx = fx - x0;
     const tz = fz - z0;
-    const h00 = chunk.heights[z0 * CHUNK_GRID + x0];
-    const h10 = chunk.heights[z0 * CHUNK_GRID + x0 + 1];
-    const h01 = chunk.heights[(z0 + 1) * CHUNK_GRID + x0];
-    const h11 = chunk.heights[(z0 + 1) * CHUNK_GRID + x0 + 1];
-    const a = h00 + (h10 - h00) * tx;
-    const b = h01 + (h11 - h01) * tx;
-    return Math.max(WATER_LEVEL + 0.35, a + (b - a) * tz);
+
+    const i00 = z0 * CHUNK_GRID + x0;
+    const i10 = i00 + 1;
+    const i01 = (z0 + 1) * CHUNK_GRID + x0;
+    const i11 = i01 + 1;
+
+    const h00 = chunk.heights[i00];
+    const h10 = chunk.heights[i10];
+    const h01 = chunk.heights[i01];
+    const h11 = chunk.heights[i11];
+    const h = (h00 + (h10 - h00) * tx) * (1 - tz) + (h01 + (h11 - h01) * tx) * tz;
+
+    const p00 = chunk.pathMask ? chunk.pathMask[i00] : 0;
+    const p10 = chunk.pathMask ? chunk.pathMask[i10] : 0;
+    const p01 = chunk.pathMask ? chunk.pathMask[i01] : 0;
+    const p11 = chunk.pathMask ? chunk.pathMask[i11] : 0;
+    const pathW = (p00 + (p10 - p00) * tx) * (1 - tz) + (p01 + (p11 - p01) * tx) * tz;
+
+    const cellStep = CHUNK_WORLD_SIZE / CHUNK_SEGMENTS;
+    const slope = Math.hypot((h10 - h00) / cellStep, (h01 - h00) / cellStep);
+
+    return { h, pathW, slope, biomeId: chunk.biomeId || 'ABBEY_MEADOW' };
+  }
+
+  sampleElevationAt(worldX, worldZ) {
+    const { h } = this._sampleRawHeightAndPath(worldX, worldZ);
+    // Let player wade ankle-deep in sparkling water without submerging eye level
+    return Math.max(WATER_LEVEL + 0.1, h);
+  }
+
+  // Classify surface underfoot for distinct footstep SFX: 'water' | 'dirt' | 'grass'
+  sampleSurfaceAt(worldX, worldZ) {
+    const { h, pathW, slope, biomeId } = this._sampleRawHeightAndPath(worldX, worldZ);
+    if (h <= WATER_LEVEL + 0.16) return { surface: 'water', h, biomeId };
+    if (pathW >= 0.32 || h <= WATER_LEVEL + 0.56 || slope >= 0.34) {
+      return { surface: 'dirt', h, biomeId };
+    }
+    return { surface: 'grass', h, biomeId };
   }
 
   clearAllMeshes() {

@@ -72,18 +72,31 @@ async function bootstrap() {
   window.addEventListener('keydown', unlockAudioOnce, { passive: true });
   window.addEventListener('touchstart', unlockAudioOnce, { passive: true });
 
-  // Compose a fresh, non-looping melodic piano note + subtle footstep with EVERY step!
-  cameraRig.onFootstep = (groundY) => {
-    sound.onStep(groundY, currentBiomeId);
+  // Compose a fresh melodic piano note + surface-specific footstep SFX (grass / dirt / water) on EVERY step!
+  cameraRig.onFootstep = () => {
+    const info = streamer.sampleSurfaceAt(cameraRig.position.x, cameraRig.position.z);
+    sound.onStep(info.surface, info.biomeId || currentBiomeId, cameraRig.walkSpeedNorm);
   };
 
-  // 8. Cozy HUD & Interactive World Memory Atlas
+  const appEl = document.getElementById('app');
+
+  const syncViewportSize = () => {
+    const w = appEl.clientWidth || window.innerWidth;
+    const h = appEl.clientHeight || window.innerHeight;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+    lighting.resize(w, h);
+  };
+
+  // 8. Cozy HUD, Unified Options Menu & Interactive World Memory Atlas
   const hud = new WorldHUD(hudRoot, {
     lighting,
     store,
     streamer,
     cameraRig,
     sound,
+    onViewportResize: syncViewportSize,
     onResetWorld: async () => {
       streamer.clearAllMeshes();
       await store.resetWorld();
@@ -94,15 +107,10 @@ async function bootstrap() {
     },
   });
 
-  const touchControls = new TouchControls(hudRoot, canvas, {
-    onToggleSound: () => sound.toggleMute(),
-    onCycleSky: () => hud.cycleTimePreset(),
-    onGoHome: () => cameraRig.glideTo(18, 23.5),
-  });
+  const touchControls = new TouchControls(hudRoot, canvas);
 
   sound.onStateChange = (s) => {
     hud.updateSoundStatus(s.muted);
-    touchControls.setSoundMuted(s.muted);
   };
   hud.updateSoundStatus(false);
 
@@ -135,15 +143,9 @@ async function bootstrap() {
   // Pre-stream the initial 3x3 origin sanctuary synchronously so frame 1 is instantly lush & radiant!
   streamer.update(cameraRig.focus.x, cameraRig.focus.z, 0, 9);
 
-  // Resize handler
-  window.addEventListener('resize', () => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
-    lighting.resize(w, h);
-  });
+  // Resize handler (handles browser resizes + Landscape/Portrait orientation switches!)
+  window.addEventListener('resize', syncViewportSize);
+  window.addEventListener('orientationchange', () => setTimeout(syncViewportSize, 120));
 
   // Expose debug handle for inspection
   window.__LUMENVALE__ = { scene, camera, renderer, store, streamer, lighting, cameraRig, gamepad, sound };

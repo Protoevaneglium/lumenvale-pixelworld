@@ -10,7 +10,7 @@ function formatClock(hour) {
 }
 
 export class WorldHUD {
-  constructor(rootEl, { lighting, store, streamer, cameraRig, sound, onResetWorld }) {
+  constructor(rootEl, { lighting, store, streamer, cameraRig, sound, onResetWorld, onViewportResize }) {
     this.root = rootEl;
     this.lighting = lighting;
     this.store = store;
@@ -18,16 +18,19 @@ export class WorldHUD {
     this.cameraRig = cameraRig;
     this.sound = sound;
     this.onResetWorld = onResetWorld;
+    this.onViewportResize = onViewportResize;
 
-    this.studioOpen = false;
+    this.optionsOpen = false;
     this.atlasOpen = false;
     this.quality = 'ultra';
+    this.orientationMode = 'auto';
     this._atlasCells = [];
     this._timePresets = [6.3, 9.5, 17.6, 21.0];
     this._presetIdx = 1;
 
     this._renderDOM();
     this._bindEvents();
+    this._restoreOrientation();
   }
 
   _renderDOM() {
@@ -65,17 +68,41 @@ export class WorldHUD {
         </div>
 
         <div class="btn-row">
-          <button class="hud-btn" id="btn-sound" title="Toggle World Sounds & Step Piano">🔊 Sound</button>
           <button class="hud-btn" id="btn-atlas" title="Toggle World Atlas (M)">🗺️ Atlas</button>
-          <button class="hud-btn" id="btn-studio" title="Toggle Lighting & Performance Studio">☀️ Studio</button>
-          <button class="hud-btn" id="btn-home" title="Return to Origin Abbey Commons">⛪ Origin</button>
+          <button class="hud-btn" id="btn-options" title="Open Options Menu">⚙️ Options</button>
         </div>
 
-        <div class="hud-panel studio-panel hidden" id="studio-panel">
+        <div class="hud-panel studio-panel hidden" id="options-panel">
           <div class="studio-title">
-            <span>LIGHTING & WORLD STUDIO</span>
+            <span>OPTIONS</span>
             <span id="hud-clock">9:30 AM</span>
           </div>
+
+          <div class="control-group">
+            <div class="control-row"><span>Screen Orientation</span></div>
+            <div class="chip-grid-3" id="orientation-chips">
+              <button class="chip selected" data-orient="auto">Auto</button>
+              <button class="chip" data-orient="landscape">Landscape</button>
+              <button class="chip" data-orient="portrait">Portrait</button>
+            </div>
+          </div>
+
+          <div class="options-divider"></div>
+
+          <label class="toggle-line">
+            <span>World Audio & Step Piano</span>
+            <input type="checkbox" id="chk-audio" checked />
+          </label>
+
+          <div class="control-group">
+            <div class="control-row">
+              <span>Volume</span>
+              <span id="lbl-vol">72%</span>
+            </div>
+            <input type="range" id="rng-vol" min="0" max="1" step="0.02" value="0.72" />
+          </div>
+
+          <div class="options-divider"></div>
 
           <div class="control-group">
             <div class="control-row"><span>Time of Day</span></div>
@@ -106,13 +133,7 @@ export class WorldHUD {
             <input type="checkbox" id="chk-bloom" checked />
           </label>
 
-          <div class="control-group">
-            <div class="control-row">
-              <span>World & Step Piano Volume</span>
-              <span id="lbl-vol">72%</span>
-            </div>
-            <input type="range" id="rng-vol" min="0" max="1" step="0.02" value="0.72" />
-          </div>
+          <div class="options-divider"></div>
 
           <div class="control-group">
             <div class="control-row"><span>Performance Preset</span></div>
@@ -132,12 +153,15 @@ export class WorldHUD {
             </div>
           </div>
 
+          <div class="options-divider"></div>
+
+          <button class="hud-btn options-action-btn" id="btn-home">⛪ Return to Origin Abbey</button>
+
           <a
-            class="hud-btn"
+            class="hud-btn options-action-btn"
             id="btn-download-apk"
             href="https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk"
             download="lumenvale-debug.apk"
-            style="justify-content:center; text-decoration:none; margin-top:2px;"
           >📱 Download Android APK</a>
 
           <button class="danger-btn" id="btn-reset-world">✨ Forge Fresh World Seed</button>
@@ -151,7 +175,7 @@ export class WorldHUD {
         </div>
         <canvas class="atlas-canvas" id="atlas-canvas" width="272" height="220"></canvas>
         <div style="font-size: 11.5px; color: rgba(255,249,236,0.8);">
-          Click any formed place to glide there & stream it back from memory.
+          Click any formed place to travel there & stream it back from memory.
         </div>
         <div class="atlas-legend">
           <span class="legend-item"><span class="legend-swatch" style="background:#77dc6f"></span>Abbey</span>
@@ -166,7 +190,7 @@ export class WorldHUD {
         <kbd>Shift</kbd> Jog &nbsp;•&nbsp;
         Drag / Dbl-Click: Look &nbsp;•&nbsp;
         <kbd>Q</kbd><kbd>E</kbd> Turn &nbsp;•&nbsp;
-        <kbd>M</kbd> World Atlas
+        <kbd>M</kbd> Atlas
       </div>
     `;
 
@@ -186,14 +210,14 @@ export class WorldHUD {
       rngRays: this.root.querySelector('#rng-rays'),
       lblRays: this.root.querySelector('#lbl-rays'),
       chkBloom: this.root.querySelector('#chk-bloom'),
+      chkAudio: this.root.querySelector('#chk-audio'),
       rngVol: this.root.querySelector('#rng-vol'),
       lblVol: this.root.querySelector('#lbl-vol'),
-      studioPanel: this.root.querySelector('#studio-panel'),
+      optionsPanel: this.root.querySelector('#options-panel'),
       atlasPanel: this.root.querySelector('#atlas-panel'),
       atlasCanvas: this.root.querySelector('#atlas-canvas'),
       atlasSeed: this.root.querySelector('#atlas-seed'),
-      btnSound: this.root.querySelector('#btn-sound'),
-      btnStudio: this.root.querySelector('#btn-studio'),
+      btnOptions: this.root.querySelector('#btn-options'),
       btnAtlas: this.root.querySelector('#btn-atlas'),
       btnHome: this.root.querySelector('#btn-home'),
       btnReset: this.root.querySelector('#btn-reset-world'),
@@ -201,19 +225,17 @@ export class WorldHUD {
       controlsHint: this.root.querySelector('#controls-hint'),
     };
 
-    // Hide APK download button when already running inside the installed Android APK WebView
-    if (window.location.port === '41739' && this.el.btnDownloadApk) {
+    // Hide APK download link when already running inside the installed Android APK WebView
+    const isApk =
+      window.location.port === '41739' ||
+      Boolean(window.LumenvaleNative && window.LumenvaleNative.isAndroidApp);
+    if (isApk && this.el.btnDownloadApk) {
       this.el.btnDownloadApk.style.display = 'none';
     }
   }
 
   _bindEvents() {
-    this.el.btnSound.addEventListener('click', () => {
-      if (this.sound) this.sound.toggleMute();
-    });
-
-    this.el.btnStudio.addEventListener('click', () => this.toggleStudio());
-
+    this.el.btnOptions.addEventListener('click', () => this.toggleOptions());
     this.el.btnAtlas.addEventListener('click', () => this.toggleAtlas());
 
     this.el.btnHome.addEventListener('click', () => {
@@ -222,11 +244,36 @@ export class WorldHUD {
 
     window.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT') return;
-      if (e.key.toLowerCase() === 'm') {
-        this.toggleAtlas();
+      const k = e.key.toLowerCase();
+      if (k === 'm') this.toggleAtlas();
+      if (k === 'o') this.toggleOptions();
+    });
+
+    // Screen Orientation Switcher (Auto / Landscape / Portrait)
+    this.root.querySelectorAll('#orientation-chips .chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setOrientation(btn.dataset.orient);
+      });
+    });
+
+    // Audio toggle & volume inside Options
+    this.el.chkAudio.addEventListener('change', (e) => {
+      if (!this.sound) return;
+      this.sound.unlock();
+      this.sound.setMuted(!e.target.checked);
+    });
+
+    this.el.rngVol.addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value);
+      this.el.lblVol.textContent = `${Math.round(v * 100)}%`;
+      if (this.sound) {
+        this.sound.unlock();
+        this.sound.setVolume(v);
+        if (v > 0 && this.sound.muted) this.sound.setMuted(false);
       }
     });
 
+    // Time of Day & Lighting inside Options
     this.el.rngTime.addEventListener('input', (e) => {
       const val = parseFloat(e.target.value);
       this.lighting.autoCycle = false;
@@ -264,16 +311,6 @@ export class WorldHUD {
       this.lighting.bloomEnabled = e.target.checked;
     });
 
-    this.el.rngVol.addEventListener('input', (e) => {
-      const v = parseFloat(e.target.value);
-      this.el.lblVol.textContent = `${Math.round(v * 100)}%`;
-      if (this.sound) {
-        this.sound.unlock();
-        this.sound.setVolume(v);
-        if (v > 0 && this.sound.muted) this.sound.setMuted(false);
-      }
-    });
-
     this.root.querySelectorAll('#quality-chips .chip').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.root.querySelectorAll('#quality-chips .chip').forEach((c) => c.classList.remove('selected'));
@@ -299,7 +336,6 @@ export class WorldHUD {
       }
     });
 
-    // Click any remembered chunk on the Atlas canvas to glide right back to it!
     this.el.atlasCanvas.addEventListener('click', (e) => {
       const rect = this.el.atlasCanvas.getBoundingClientRect();
       const mx = ((e.clientX - rect.left) / rect.width) * this.el.atlasCanvas.width;
@@ -316,20 +352,90 @@ export class WorldHUD {
     });
   }
 
+  _restoreOrientation() {
+    try {
+      const saved = localStorage.getItem('lumenvale_orientation');
+      if (saved === 'landscape' || saved === 'portrait' || saved === 'auto') {
+        this.setOrientation(saved, false);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+
+  async setOrientation(mode, persist = true) {
+    this.orientationMode = mode;
+    this.root.querySelectorAll('#orientation-chips .chip').forEach((c) => {
+      c.classList.toggle('selected', c.dataset.orient === mode);
+    });
+
+    if (persist) {
+      try {
+        localStorage.setItem('lumenvale_orientation', mode);
+      } catch {
+        // Ignore
+      }
+    }
+
+    // 1. Native Android APK bridge (instant true hardware screen rotation!)
+    if (window.LumenvaleNative && typeof window.LumenvaleNative.setOrientation === 'function') {
+      document.body.classList.remove('preview-portrait');
+      window.LumenvaleNative.setOrientation(mode);
+      setTimeout(() => {
+        if (this.onViewportResize) this.onViewportResize();
+      }, 150);
+      return;
+    }
+
+    // 2. Mobile Browser Screen Orientation API
+    const isMobileBrowser = /android|iphone|ipad|mobile/i.test(navigator.userAgent);
+    if (isMobileBrowser && window.screen && window.screen.orientation) {
+      document.body.classList.remove('preview-portrait');
+      try {
+        if (mode === 'auto') {
+          if (window.screen.orientation.unlock) window.screen.orientation.unlock();
+        } else {
+          // Chrome on Android requires fullscreen before orientation.lock() succeeds
+          if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+            await document.documentElement.requestFullscreen().catch(() => {});
+          }
+          if (window.screen.orientation.lock) {
+            await window.screen.orientation.lock(mode);
+          }
+        }
+      } catch {
+        // Browser may disallow lock outside user gesture; graceful no-op
+      }
+      setTimeout(() => {
+        if (this.onViewportResize) this.onViewportResize();
+      }, 150);
+      return;
+    }
+
+    // 3. Desktop Browser fallback: Portrait mode switches cleanly to a centered 9:16 portrait preview frame!
+    const usePortraitFrame = mode === 'portrait' && window.innerWidth > window.innerHeight;
+    document.body.classList.toggle('preview-portrait', usePortraitFrame);
+    if (this.onViewportResize) this.onViewportResize();
+  }
+
   _clearTimeChipSelection() {
     this.root.querySelectorAll('[data-time]').forEach((c) => c.classList.remove('selected'));
   }
 
+  toggleOptions() {
+    this.optionsOpen = !this.optionsOpen;
+    this.el.optionsPanel.classList.toggle('hidden', !this.optionsOpen);
+    this.el.btnOptions.classList.toggle('active', this.optionsOpen);
+  }
+
   toggleStudio() {
-    this.studioOpen = !this.studioOpen;
-    this.el.studioPanel.classList.toggle('hidden', !this.studioOpen);
-    this.el.btnStudio.classList.toggle('active', this.studioOpen);
+    this.toggleOptions();
   }
 
   closeOverlays() {
     let closed = false;
-    if (this.studioOpen) {
-      this.toggleStudio();
+    if (this.optionsOpen) {
+      this.toggleOptions();
       closed = true;
     }
     if (this.atlasOpen) {
@@ -375,9 +481,9 @@ export class WorldHUD {
   }
 
   updateSoundStatus(muted) {
-    if (!this.el.btnSound) return;
-    this.el.btnSound.textContent = muted ? '🔇 Muted' : '🔊 Sound';
-    this.el.btnSound.classList.toggle('active', !muted);
+    if (this.el.chkAudio) {
+      this.el.chkAudio.checked = !muted;
+    }
   }
 
   setGamepadStatus(connected, label) {
@@ -388,12 +494,9 @@ export class WorldHUD {
         <span class="xb xb-n">LS</span> Walk &nbsp;•&nbsp;
         <span class="xb xb-n">RS</span> Look &nbsp;•&nbsp;
         <span class="xb xb-n">LB</span> Jog &nbsp;•&nbsp;
-        <span class="xb xb-a">A</span> Sound &nbsp;•&nbsp;
         <span class="xb xb-n">RB</span>/<span class="xb xb-n">D-Pad</span> Sky & Rays &nbsp;•&nbsp;
-        <span class="xb xb-x">X</span> Sun Cycle &nbsp;•&nbsp;
-        <span class="xb xb-y">Y</span> Origin &nbsp;•&nbsp;
         <span class="xb xb-n">View</span> Atlas &nbsp;•&nbsp;
-        <span class="xb xb-n">Menu</span> Studio
+        <span class="xb xb-n">Menu</span> Options
       `;
     } else {
       this.el.controlsHint.innerHTML = `
@@ -401,7 +504,7 @@ export class WorldHUD {
         <kbd>Shift</kbd> Jog &nbsp;•&nbsp;
         Drag / Dbl-Click: Look &nbsp;•&nbsp;
         <kbd>Q</kbd><kbd>E</kbd> Turn &nbsp;•&nbsp;
-        <kbd>M</kbd> World Atlas
+        <kbd>M</kbd> Atlas
       `;
     }
   }
@@ -463,7 +566,6 @@ export class WorldHUD {
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle pixel grid backdrop
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
     ctx.lineWidth = 1;
     for (let x = 0; x < w; x += 16) {
@@ -484,7 +586,6 @@ export class WorldHUD {
 
     const camChunk = this.streamer.worldToChunk(this.cameraRig.focus.x, this.cameraRig.focus.z);
 
-    // Auto-fit bounds nicely around discovered chunks & camera
     let minX = camChunk.cx - 3;
     let maxX = camChunk.cx + 3;
     let minZ = camChunk.cz - 3;
@@ -523,7 +624,6 @@ export class WorldHUD {
         ctx.strokeRect(px + 1.5, py + 1.5, clampedCell - 3, clampedCell - 3);
       }
 
-      // Tiny gold marker for Origin Abbey (0,0)
       if (c.cx === 0 && c.cz === 0) {
         ctx.fillStyle = '#fff5b8';
         ctx.fillRect(
@@ -537,7 +637,6 @@ export class WorldHUD {
       this._atlasCells.push({ cx: c.cx, cz: c.cz, x: px, y: py, size: clampedCell });
     }
 
-    // Draw live Camera Focus Star
     const camPx = w * 0.5 + (this.cameraRig.focus.x / CHUNK_WORLD_SIZE - centerX - 0.5) * clampedCell;
     const camPy = h * 0.5 + (this.cameraRig.focus.z / CHUNK_WORLD_SIZE - centerZ - 0.5) * clampedCell;
     ctx.fillStyle = '#ffffff';

@@ -71,6 +71,7 @@ export class SoundSystem {
     this.melodyDirection = 1;
     this.lastStepTime = 0;
     this.totalSteps = 0;
+    this._footSide = 1; // alternates left (-1) / right (+1) for organic natural walking stereo & tone
 
     // Ambient world timers
     this._birdTimer = 3.5;
@@ -322,46 +323,196 @@ export class SoundSystem {
     osc3.stop(stopAt);
   }
 
-  // Ultra-soft cozy earthy footstep whisper
-  _playSoftFootstep(groundY) {
+  // Helper to create a short shaped noise burst buffer
+  _makeNoiseBurst(durationSec, shape = 'sine') {
+    const ctx = this.ctx;
+    const len = Math.max(64, Math.floor(ctx.sampleRate * durationSec));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const p = i / len;
+      const env =
+        shape === 'exp'
+          ? Math.pow(1 - p, 2.2)
+          : shape === 'swell'
+          ? Math.sin(p * Math.PI) * Math.pow(1 - p * 0.45, 1.3)
+          : Math.sin(p * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    return buf;
+  }
+
+  // Distinct, tactile, surface-aware walking footstep sound FX:
+  // 'grass' -> soft leafy turf brush + cushioned meadow thud
+  // 'dirt'  -> dry granular earth crunch + warm gritty pebble scuffle
+  // 'water' -> sparkling shallow brook splash + delicate crystal bubble droplets
+  _playSurfaceFootstep(surface = 'grass', intensity = 1.0) {
     if (!this.ctx || this.muted) return;
     const ctx = this.ctx;
     const t0 = ctx.currentTime;
-    const isWaterEdge = groundY < 0.45;
+    const vol = Math.max(0.55, Math.min(1.25, intensity));
 
-    const bufLen = Math.floor(ctx.sampleRate * 0.075);
-    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < bufLen; i++) {
-      const env = Math.sin((i / bufLen) * Math.PI);
-      d[i] = (Math.random() * 2 - 1) * env;
+    // Alternate slight left/right stereo pan & natural foot pitch variance
+    this._footSide *= -1;
+    const footVar = 0.92 + Math.random() * 0.16;
+    const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (panner) {
+      panner.pan.setValueAtTime(this._footSide * 0.14, t0);
+      panner.connect(this.compressor);
     }
+    const out = panner || this.compressor;
 
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
+    if (surface === 'water') {
+      // 1. Bright refreshing crystal splash hiss (sweeping bandpass noise)
+      const splashSrc = ctx.createBufferSource();
+      splashSrc.buffer = this._makeNoiseBurst(0.24, 'swell');
 
-    const flt = ctx.createBiquadFilter();
-    flt.type = 'bandpass';
-    flt.frequency.value = isWaterEdge ? 1400 + Math.random() * 350 : 420 + Math.random() * 180;
-    flt.Q.value = 1.4;
+      const splashFlt = ctx.createBiquadFilter();
+      splashFlt.type = 'bandpass';
+      splashFlt.frequency.setValueAtTime(2100 * footVar, t0);
+      splashFlt.frequency.exponentialRampToValueAtTime(860 * footVar, t0 + 0.22);
+      splashFlt.Q.value = 1.15;
 
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.055, t0);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.075);
+      const splashGain = ctx.createGain();
+      splashGain.gain.setValueAtTime(0.001, t0);
+      splashGain.gain.linearRampToValueAtTime(0.18 * vol, t0 + 0.025);
+      splashGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
 
-    src.connect(flt);
-    flt.connect(g);
-    g.connect(this.compressor);
-    src.start(t0);
+      splashSrc.connect(splashFlt);
+      splashFlt.connect(splashGain);
+      splashGain.connect(out);
+      splashGain.connect(this.reverb);
+      splashSrc.start(t0);
+
+      // 2. Soft submerged heel plunge thump
+      const plunge = ctx.createOscillator();
+      const plungeGain = ctx.createGain();
+      plunge.type = 'sine';
+      plunge.frequency.setValueAtTime(165 * footVar, t0);
+      plunge.frequency.exponentialRampToValueAtTime(68, t0 + 0.09);
+      plungeGain.gain.setValueAtTime(0.11 * vol, t0);
+      plungeGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.095);
+      plunge.connect(plungeGain);
+      plungeGain.connect(out);
+      plunge.start(t0);
+      plunge.stop(t0 + 0.1);
+
+      // 3. Two sparkling crystal water-droplet bloops staggered after the splash!
+      const drops = 2 + (Math.random() < 0.45 ? 1 : 0);
+      for (let i = 0; i < drops; i++) {
+        const dtDrop = 0.03 + i * 0.048 + Math.random() * 0.025;
+        const dropOsc = ctx.createOscillator();
+        const dropGain = ctx.createGain();
+        const fStart = (460 + Math.random() * 340) * footVar;
+        dropOsc.type = 'sine';
+        dropOsc.frequency.setValueAtTime(fStart, t0 + dtDrop);
+        dropOsc.frequency.exponentialRampToValueAtTime(fStart * 2.15, t0 + dtDrop + 0.055);
+
+        dropGain.gain.setValueAtTime(0.0001, t0 + dtDrop);
+        dropGain.gain.linearRampToValueAtTime(0.042 * vol, t0 + dtDrop + 0.01);
+        dropGain.gain.exponentialRampToValueAtTime(0.0001, t0 + dtDrop + 0.065);
+
+        dropOsc.connect(dropGain);
+        dropGain.connect(out);
+        dropGain.connect(this.reverb);
+        dropOsc.start(t0 + dtDrop);
+        dropOsc.stop(t0 + dtDrop + 0.07);
+      }
+    } else if (surface === 'dirt') {
+      // 1. Grounded firm earthy heel tap
+      const thud = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thud.type = 'triangle';
+      thud.frequency.setValueAtTime(175 * footVar, t0);
+      thud.frequency.exponentialRampToValueAtTime(64, t0 + 0.065);
+      thudGain.gain.setValueAtTime(0.135 * vol, t0);
+      thudGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.07);
+      thud.connect(thudGain);
+      thudGain.connect(out);
+      thud.start(t0);
+      thud.stop(t0 + 0.075);
+
+      // 2. Dry sandy/dirt mid-body scuffle
+      const gritSrc = ctx.createBufferSource();
+      gritSrc.buffer = this._makeNoiseBurst(0.11, 'exp');
+
+      const gritFlt = ctx.createBiquadFilter();
+      gritFlt.type = 'bandpass';
+      gritFlt.frequency.setValueAtTime(820 * footVar, t0);
+      gritFlt.frequency.exponentialRampToValueAtTime(420, t0 + 0.1);
+      gritFlt.Q.value = 1.6;
+
+      const gritGain = ctx.createGain();
+      gritGain.gain.setValueAtTime(0.17 * vol, t0);
+      gritGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.11);
+      gritSrc.connect(gritFlt);
+      gritFlt.connect(gritGain);
+      gritGain.connect(out);
+      gritSrc.start(t0);
+
+      // 3. Micro-staggered crunchy gravel / dirt grain clicks
+      for (let i = 0; i < 3; i++) {
+        const gOff = 0.012 + i * 0.02 + Math.random() * 0.012;
+        const pSrc = ctx.createBufferSource();
+        pSrc.buffer = this._makeNoiseBurst(0.026, 'exp');
+
+        const pFlt = ctx.createBiquadFilter();
+        pFlt.type = 'bandpass';
+        pFlt.frequency.value = (1900 + Math.random() * 1400) * footVar;
+        pFlt.Q.value = 3.2;
+
+        const pGain = ctx.createGain();
+        pGain.gain.setValueAtTime(0.095 * vol, t0 + gOff);
+        pGain.gain.exponentialRampToValueAtTime(0.0001, t0 + gOff + 0.026);
+        pSrc.connect(pFlt);
+        pFlt.connect(pGain);
+        pGain.connect(out);
+        pSrc.start(t0 + gOff);
+      }
+    } else {
+      // 'grass' -> Cozy lush meadow blade swish + soft cushioned turf step
+      // 1. Soft cushioned earth under-turf thump
+      const turf = ctx.createOscillator();
+      const turfGain = ctx.createGain();
+      turf.type = 'sine';
+      turf.frequency.setValueAtTime(118 * footVar, t0);
+      turf.frequency.exponentialRampToValueAtTime(52, t0 + 0.06);
+      turfGain.gain.setValueAtTime(0.085 * vol, t0);
+      turfGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.065);
+      turf.connect(turfGain);
+      turfGain.connect(out);
+      turf.start(t0);
+      turf.stop(t0 + 0.07);
+
+      // 2. Soft airy grass-blade swish (high-pass + sweeping gentle rustle)
+      const swishSrc = ctx.createBufferSource();
+      swishSrc.buffer = this._makeNoiseBurst(0.135, 'swell');
+
+      const swishFlt = ctx.createBiquadFilter();
+      swishFlt.type = 'bandpass';
+      swishFlt.frequency.setValueAtTime(1350 * footVar, t0);
+      swishFlt.frequency.exponentialRampToValueAtTime(2850 * footVar, t0 + 0.11);
+      swishFlt.Q.value = 1.45;
+
+      const swishGain = ctx.createGain();
+      swishGain.gain.setValueAtTime(0.001, t0);
+      swishGain.gain.linearRampToValueAtTime(0.14 * vol, t0 + 0.032);
+      swishGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.135);
+
+      swishSrc.connect(swishFlt);
+      swishFlt.connect(swishGain);
+      swishGain.connect(out);
+      swishSrc.start(t0);
+    }
   }
 
-  // Called on EVERY footstep! Composes a fresh, random-yet-melodic piano gesture
-  onStep(groundY, biomeId) {
+  // Called on EVERY footstep! Plays surface-specific footstep SFX + composes a fresh melodic piano gesture
+  onStep(surface = 'grass', biomeId = null, speedNorm = 1.0) {
     if (!this.initialized) this.unlock();
     if (!this.ctx || this.muted) return;
 
     if (biomeId) this.setBiome(biomeId);
-    this._playSoftFootstep(groundY);
+    this._playSurfaceFootstep(surface, 0.78 + Math.min(0.45, speedNorm * 0.35));
 
     // Prevent rapid double-triggers when sprinting fast; keep phrasing lyrical & breathing
     const now = this.ctx.currentTime;
