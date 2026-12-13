@@ -1,8 +1,8 @@
 # Lumenvale — 2.5D Fantasy PixelWorld (Phase 1: World Building)
 
-[![Download Android APK](https://img.shields.io/badge/Android-Download_APK_(v0.4.0)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk)
+[![Download Android APK](https://img.shields.io/badge/Android-Download_APK_(v0.4.0)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://raw.githubusercontent.com/Protoevaneglium/lumenvale-pixelworld/7efe03eb9c8e0f562631b86062806275c3765597/releases/lumenvale-debug.apk)
 
-**[Download Lumenvale Skyrail for Android](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/latest/download/lumenvale-debug.apk)** · [Release notes](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/tag/v0.4.0)
+**[Download Lumenvale Skyrail for Android](https://raw.githubusercontent.com/Protoevaneglium/lumenvale-pixelworld/7efe03eb9c8e0f562631b86062806275c3765597/releases/lumenvale-debug.apk)** · [Release notes](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/tag/v0.4.0)
 
 The v0.4.0 APK updates the signed **Lumenvale Preview** app. If you have v0.3.0 installed, keep it to retain your saves. **Lumenvale Skyrail** installs alongside it and uses separate storage. Saves stay with the app that created them.
 
