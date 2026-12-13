@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import { planDistrict, planIsland, SkyDistrict } from './SkyDistrict.js';
+import { buildLandscape } from './Landscape.js';
+import { villageArt, kioskMap } from '../engine/VillageArt.js';
+import { createRelics } from './Relics.js';
+import { INHABITANTS_ENABLED } from './Inhabitants.js';
+import { Population } from './Population.js';
+import { radiusOf } from './SitePlan.js';
 import {
   CHUNK_SEGMENTS,
   CHUNK_GRID,
@@ -6,33 +13,17 @@ import {
   WATER_LEVEL,
 } from './ChunkGenerator.js';
 
-function createCrossedSpriteGeometry(width = 1.0, height = 1.0) {
-  const pos = [];
-  const norm = [];
-  const uv = [];
-  const idx = [];
-  const pushCard = (angle) => {
-    const base = pos.length / 3;
-    const hw = width * 0.5;
-    const c = Math.cos(angle) * hw;
-    const s = Math.sin(angle) * hw;
-    pos.push(-c, 0, -s, c, 0, s, c, height, s, -c, height, -s);
-    for (let i = 0; i < 4; i++) norm.push(0, 0.88, 0.45);
-    uv.push(0, 0, 1, 0, 1, 1, 0, 1);
-    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-  };
-  pushCard(0);
-  pushCard(Math.PI / 3);
-  pushCard((Math.PI * 2) / 3);
-
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setIndex(idx);
-  g.computeBoundingSphere();
+// A tree is a single painted silhouette. Turn it around its vertical
+// axis in both the colour and depth passes so the light sees a full canopy.
+function treeCard(width, height) {
+  const g = new THREE.PlaneGeometry(width, height).translate(0, height * 0.5, 0);
+  for (let i = 0; i < 4; i++) g.attributes.normal.setXYZ(i, 0, 1, 0);
   return g;
 }
+
+const faceViewer = `
+  vec2 right = normalize(vec2(viewMatrix[0].x, viewMatrix[2].x));
+  transformed.xz = right * transformed.x;`;
 
 function createCrossedTwoCardGeometry(width = 1.0, height = 1.0) {
   const pos = [];
@@ -62,17 +53,21 @@ function createCrossedTwoCardGeometry(width = 1.0, height = 1.0) {
 // Altitude & Slope Aware Octopath x Mario Terrain Splat Shader (v3):
 // Smoothly blends grass, village cobblestones, sandy riverbanks, sculpted mountain cliffs,
 // and sunlit alpine snow-capped mountain peaks — in ONE single draw call per chunk!
-function createOctopathTerrainMaterial(topPair, cliffPair, pathPair, isCyber = false) {
+function terrainMaterial(topPair, cliffPair, pathPair, circuit, time, isCyber = false) {
   const mat = new THREE.MeshStandardMaterial({
     map: topPair.map,
     bumpMap: topPair.bumpMap,
-    bumpScale: 0.15,
+    bumpScale: 0.033,
+    vertexColors: true,
     roughness: isCyber ? 0.5 : 0.88,
     metalness: isCyber ? 0.12 : 0.02,
   });
 
-  mat.customProgramCacheKey = () => 'octopath-mario-terrain-v3';
+  mat.customProgramCacheKey = () => 'vale-terrain';
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCircuit = { value: circuit };
+    shader.uniforms.uEnergyTime = time;
+    shader.uniforms.uPower = { value: isCyber ? 1.6 : 0.95 };
     shader.uniforms.uCliffMap = { value: cliffPair.map };
     shader.uniforms.uPathMap = { value: pathPair.map };
 
@@ -98,6 +93,9 @@ function createOctopathTerrainMaterial(topPair, cliffPair, pathPair, isCyber = f
       .replace(
         '#include <common>',
         `#include <common>
+        uniform sampler2D uCircuit;
+        uniform float uEnergyTime;
+        uniform float uPower;
         uniform sampler2D uCliffMap;
         uniform sampler2D uPathMap;
         varying vec2 vBlend;
@@ -107,20 +105,26 @@ function createOctopathTerrainMaterial(topPair, cliffPair, pathPair, isCyber = f
       .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
-          vec2 tUv = vWorldPos.xz * 0.24;
+          vec2 tUv = vWorldPos.xz * 0.29;
           vec2 cUv = vec2((vWorldPos.x + vWorldPos.z) * 0.22, vWorldPos.y * 0.34);
           vec4 grassCol = texture2D(map, tUv);
           vec4 cliffCol = texture2D(uCliffMap, cUv);
-          vec4 pathCol  = texture2D(uPathMap, tUv * 1.15);
+          vec4 pathCol  = texture2D(uPathMap, tUv * 0.92);
 
           float slope = 1.0 - clamp(vWorldNormal.y, 0.0, 1.0);
           float cliffW = smoothstep(0.11, 0.34, slope);
 
           // Warm sandy riverbanks near water
           float shoreW = clamp(vBlend.y, 0.0, 1.0);
-          vec3 warmSand = vec3(0.95, 0.86, 0.64) * (0.88 + 0.12 * pathCol.r);
+          vec3 warmSand = mix(vec3(0.17,0.3,0.29), vec3(0.91,0.64,0.35), smoothstep(-0.2,0.36,vWorldPos.y))
+            * (0.65 + 0.55 * pathCol.r);
 
-          vec3 col = mix(grassCol.rgb, pathCol.rgb, clamp(vBlend.x, 0.0, 1.0));
+          // Pixel-sized chips break up the road edge. Broad patches of
+          // sun and shade cut across tile repeats.
+          vec3 patchColor = texture2D(map, tUv * 0.18).rgb;
+          float verge = smoothstep(0.24, 0.63, vBlend.x + (pathCol.r - 0.42) * 0.46);
+          vec3 meadow = grassCol.rgb * (0.73 + 0.48 * patchColor.g);
+          vec3 col = mix(meadow, pathCol.rgb, verge);
           col = mix(col, warmSand, shoreW * (1.0 - cliffW * 0.55));
           col = mix(col, cliffCol.rgb, cliffW);
 
@@ -133,6 +137,16 @@ function createOctopathTerrainMaterial(topPair, cliffPair, pathPair, isCyber = f
           vec3 warmSnow = vec3(0.97, 0.98, 1.0) * (0.94 + 0.06 * grassCol.g);
           col = mix(col, warmSnow, snowW);
 
+          // The same conduit can cross a chunk seam. Use the rendered
+          // road weight to keep it off snow, cliffs, riverbeds and fields.
+          vec3 traces = texture2D(uCircuit, vWorldPos.xz / 8.0).rgb;
+          float grid = verge * (1.0 - cliffW) * (1.0 - shoreW) * (1.0 - snowW);
+          grid *= 1.0 - smoothstep(18.0, 42.0, length(vViewPosition));
+          col = mix(col, vec3(0.023,0.028,0.061), traces.b * grid * 0.78);
+          float phase = dot(vWorldPos.xz, vec2(0.31, 0.8)) + uEnergyTime * 1.7;
+          float pulse = smoothstep(0.75, 1.0, sin(phase));
+          totalEmissiveRadiance += grid * uPower * (0.76 + 1.9 * pulse) *
+            (vec3(0.01, 1.08, 1.28) * traces.r + vec3(1.25,0.04,0.42) * traces.g);
           float elevTint = clamp(0.88 + vWorldPos.y * 0.014, 0.82, 1.08);
           diffuseColor *= vec4(col * elevTint, 1.0);
         #endif`
@@ -144,33 +158,51 @@ function createOctopathTerrainMaterial(topPair, cliffPair, pathPair, isCyber = f
 export class ChunkBuilder {
   constructor(textures) {
     this.tex = textures;
+    this.wind = { value: 0 };
     this._initSharedAssets();
+    this.population = INHABITANTS_ENABLED ? new Population(textures.softGlow) : null;
   }
 
   _initSharedAssets() {
     const t = this.tex;
+    const art = villageArt();
+    this.models = createRelics();
+    this.skyDistrict = new SkyDistrict();
+    const terrain = (top, cliff, path, cyber = false) =>
+      terrainMaterial(top, cliff, path, art.circuit, this.wind, cyber);
 
     // 6 Biome Terrain Materials
     this.terrainMats = {
-      ABBEY_MEADOW: createOctopathTerrainMaterial(t.grassMeadow, t.cliffMeadow, t.cobblePath, false),
-      BLOSSOM_ORCHARD: createOctopathTerrainMaterial(t.grassOrchard, t.cliffMeadow, t.cobblePath, false),
-      LANTERN_WOODS: createOctopathTerrainMaterial(t.grassWoods, t.cliffWoods, t.cobblePath, false),
-      HIGHLAND_PEAKS: createOctopathTerrainMaterial(t.grassHighland, t.cliffHighland, t.cobblePath, false),
-      NEON_SANCTUM: createOctopathTerrainMaterial(t.cyberPlaza, t.cliffCyber, t.cyberPlaza, true),
-      CRYSTAL_HARBOR: createOctopathTerrainMaterial(t.grassHarbor, t.cliffMeadow, t.cobblePath, false),
+      ABBEY_MEADOW: terrain(t.grassMeadow, t.cliffMeadow, t.cobblePath, false),
+      BLOSSOM_ORCHARD: terrain(t.grassOrchard, t.cliffMeadow, t.cobblePath, false),
+      LANTERN_WOODS: terrain(t.grassWoods, t.cliffWoods, t.cobblePath, false),
+      HIGHLAND_PEAKS: terrain(t.grassHighland, t.cliffHighland, t.cobblePath, false),
+      NEON_SANCTUM: terrain(t.grassSanctum, t.cliffCyber, t.cyberPlaza, true),
+      CRYSTAL_HARBOR: terrain(t.grassHarbor, t.cliffMeadow, t.cobblePath, false),
     };
 
     this.waterMat = new THREE.MeshStandardMaterial({
       map: t.water.map,
       bumpMap: t.water.bumpMap,
-      bumpScale: 0.08,
-      roughness: 0.12,
-      metalness: 0.18,
+      bumpScale: 0.018,
+      roughness: 0.51,
+      metalness: 0.0,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.87,
       emissive: new THREE.Color('#27b3e0'),
-      emissiveIntensity: 0.22,
+      emissiveIntensity: 0.09,
     });
+    this.waterMat.onBeforeCompile = shader => {
+      shader.vertexShader = 'attribute float depthBelow; varying float vDepth;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vDepth = depthBelow;');
+      shader.fragmentShader = 'varying float vDepth;\n' + shader.fragmentShader.replace(
+        '#include <map_fragment>', `#include <map_fragment>
+          float d = vDepth + 0.13 * (diffuseColor.g - 0.38);
+          float foam = 1.0 - smoothstep(0.02, 0.08, d);
+          vec3 shallow = vec3(0.08, 0.83, 0.60) * (0.68 + diffuseColor.g * 0.54);
+          diffuseColor.rgb = mix(shallow, diffuseColor.rgb, smoothstep(0.04, 0.77, d));
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.82,1.0,0.9), foam);`);
+    };
     t.water.map.repeat.set(6, 6);
     t.water.bumpMap.repeat.set(6, 6);
 
@@ -178,7 +210,7 @@ export class ChunkBuilder {
       new THREE.MeshStandardMaterial({
         map: pair.map,
         bumpMap: pair.bumpMap,
-        bumpScale,
+        bumpScale: bumpScale * 0.22,
         roughness,
         metalness,
       });
@@ -220,7 +252,7 @@ export class ChunkBuilder {
         map: t.stainedGlass,
         emissiveMap: t.stainedGlass,
         emissive: new THREE.Color('#fff3cc'),
-        emissiveIntensity: 1.65,
+        emissiveIntensity: 0.68,
         roughness: 0.18,
       }),
       clockFace: new THREE.MeshStandardMaterial({
@@ -245,7 +277,7 @@ export class ChunkBuilder {
       hayGold: new THREE.MeshStandardMaterial({ color: '#f0c954', roughness: 0.92 }),
       mossRock: new THREE.MeshStandardMaterial({ color: '#8f9c92', roughness: 0.92 }),
       mossCap: new THREE.MeshStandardMaterial({ color: '#63bf62', roughness: 0.9 }),
-      sailCanvas: new THREE.MeshStandardMaterial({ color: '#fff9eb', roughness: 0.85, side: THREE.DoubleSide }),
+      sailCanvas: new THREE.MeshStandardMaterial({ map: art.sail, emissiveMap: art.sailLights, emissive: '#ffffff', emissiveIntensity: 2.5, roughness: 0.85, side: THREE.DoubleSide }),
       bannerRose: new THREE.MeshStandardMaterial({ color: '#ff6b96', roughness: 0.7, side: THREE.DoubleSide }),
       bannerSky: new THREE.MeshStandardMaterial({ color: '#4cb5ff', roughness: 0.7, side: THREE.DoubleSide }),
       goldMetal: new THREE.MeshStandardMaterial({
@@ -256,10 +288,17 @@ export class ChunkBuilder {
         emissiveIntensity: 0.34,
       }),
       darkIron: new THREE.MeshStandardMaterial({ color: '#2c3445', roughness: 0.45, metalness: 0.62 }),
-      warmDoor: new THREE.MeshStandardMaterial({ color: '#8f522e', roughness: 0.78 }),
+      warmDoor: new THREE.MeshStandardMaterial({ map: art.door, roughness: 0.78 }),
+      rose: new THREE.MeshStandardMaterial({ map: art.rose, emissiveMap: art.rose, emissive: '#ffffff', emissiveIntensity: 0.82, alphaTest: 0.5 }),
+      pennant: new THREE.MeshLambertMaterial({ map: art.banner, alphaTest: 0.45, side: THREE.DoubleSide }),
+      signRight: new THREE.MeshLambertMaterial({ map: art.right, emissiveMap: art.right, emissive: 0xffffff, emissiveIntensity: 1.4 }),
+      signLeft: new THREE.MeshLambertMaterial({ map: art.left, emissiveMap: art.left, emissive: 0xffffff, emissiveIntensity: 1.4 }),
+      bakerySign: new THREE.MeshBasicMaterial({ map: art.bakery, color: new THREE.Color(2, 2, 2) }),
+      marketSign: new THREE.MeshBasicMaterial({ map: art.market, color: new THREE.Color(2, 2, 2) }),
+      neonPink: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.7, 0.022, 0.58) }),
       neonCyan: new THREE.MeshStandardMaterial({ color: '#8cfcf5', emissive: '#3ef5e8', emissiveIntensity: 2.1, roughness: 0.2 }),
       neonGold: new THREE.MeshStandardMaterial({ color: '#fff2b0', emissive: '#ffd257', emissiveIntensity: 2.2, roughness: 0.2 }),
-      lanternGlow: new THREE.MeshStandardMaterial({ color: '#fff9db', emissive: '#ffcf66', emissiveIntensity: 2.8, roughness: 0.1 }),
+      lanternGlow: new THREE.MeshStandardMaterial({ color: '#fff9db', emissive: '#ffcf66', emissiveIntensity: 1.65, roughness: 0.1 }),
       crystalMat: new THREE.MeshStandardMaterial({ color: '#9efff9', emissive: '#47f0e6', emissiveIntensity: 1.95, roughness: 0.12, metalness: 0.2 }),
       smokePuff: new THREE.MeshStandardMaterial({ color: '#fffdf7', roughness: 1.0, transparent: true, opacity: 0.74 }),
       lilyPad: new THREE.MeshStandardMaterial({ color: '#52cc69', roughness: 0.72 }),
@@ -341,20 +380,28 @@ export class ChunkBuilder {
     };
     this.treeDepthMats = {};
     for (const [k, tex] of Object.entries(treeTexMap)) {
+      const treeMat = this.mats['tree' + k[0].toUpperCase() + k.slice(1)];
+      treeMat.userData.tree = true;
       this.treeDepthMats[k] = new THREE.MeshDepthMaterial({
         depthPacking: THREE.RGBADepthPacking,
         map: tex,
         alphaTest: 0.45,
+        side: THREE.DoubleSide,
       });
+      this.treeDepthMats[k].onBeforeCompile = shader => {
+        shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + faceViewer);
+      };
     }
 
     this.geoms = {
+      panel: new THREE.PlaneGeometry(),
+      roseRim: new THREE.TorusGeometry(1.02, 0.09, 8, 32),
       unitBox: new THREE.BoxGeometry(1, 1, 1),
-      treeCard: createCrossedSpriteGeometry(4.8, 5.4),
-      cypressCard: createCrossedSpriteGeometry(3.2, 6.2),
+      treeCard: treeCard(4.8, 5.4),
+      cypressCard: treeCard(3.2, 6.2),
       bushCard: createCrossedTwoCardGeometry(1.9, 1.65),
       flowerCard: createCrossedTwoCardGeometry(0.98, 0.98),
-      waterPlane: new THREE.PlaneGeometry(CHUNK_WORLD_SIZE, CHUNK_WORLD_SIZE, 1, 1),
+      waterPlane: new THREE.PlaneGeometry(CHUNK_WORLD_SIZE, CHUNK_WORLD_SIZE, CHUNK_SEGMENTS, CHUNK_SEGMENTS),
       crystal: new THREE.OctahedronGeometry(0.68, 0),
       boulder: new THREE.DodecahedronGeometry(0.85, 0),
       octPillar: new THREE.CylinderGeometry(0.24, 0.28, 3.0, 10),
@@ -367,7 +414,6 @@ export class ChunkBuilder {
       archNeonRing: new THREE.TorusGeometry(2.05, 0.09, 8, 24, Math.PI),
       haloRing: new THREE.TorusGeometry(1.7, 0.1, 8, 28),
       wheelRing: new THREE.TorusGeometry(1.35, 0.14, 8, 18),
-      lampPole: new THREE.CylinderGeometry(0.08, 0.14, 3.3, 8),
       logCyl: new THREE.CylinderGeometry(0.32, 0.36, 2.6, 8),
       hayCyl: new THREE.CylinderGeometry(0.62, 0.62, 1.05, 10),
       barrelCyl: new THREE.CylinderGeometry(0.32, 0.36, 0.78, 8),
@@ -377,13 +423,19 @@ export class ChunkBuilder {
       lilyDisc: new THREE.CylinderGeometry(0.58, 0.58, 0.07, 10),
       shaftPlane: new THREE.PlaneGeometry(3.4, 10.0),
     };
+    const end = new THREE.Shape();
+    end.moveTo(-0.5, 0);
+    end.lineTo(0, 1);
+    end.lineTo(0.5, 0);
+    end.closePath();
+    this.geoms.gable = new THREE.ExtrudeGeometry(end, { depth: 1, bevelEnabled: false }).translate(0, 0, -0.5);
     this.geoms.waterPlane.rotateX(-Math.PI / 2);
 
     this.glowWarmMat = new THREE.SpriteMaterial({
       map: t.softGlow,
       color: '#ffd97d',
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.38,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -391,19 +443,35 @@ export class ChunkBuilder {
       map: t.softGlow,
       color: '#6af7ee',
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.45,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
   }
 
   _makeSpriteMat(tex, emissiveHex = null, emissiveInt = 0) {
-    const opts = { map: tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.85 };
+    const opts = { map: tex, alphaTest: 0.42, side: THREE.DoubleSide };
     if (emissiveHex) {
       opts.emissive = new THREE.Color(emissiveHex);
       opts.emissiveIntensity = emissiveInt;
     }
-    return new THREE.MeshStandardMaterial(opts);
+    // Both faces of a crossed card represent the same leaf canopy. Keep
+    // lighting consistent as the player walks around it.
+    const mat = new THREE.MeshLambertMaterial(opts);
+    mat.customProgramCacheKey = () => mat.userData.tree ? 'tree' : 'groundcover';
+    mat.onBeforeCompile = shader => {
+      shader.uniforms.uWind = this.wind;
+      shader.vertexShader = 'uniform float uWind;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>', `#include <begin_vertex>
+          ${mat.userData.tree ? faceViewer : ''}
+          vec3 base = (modelMatrix * instanceMatrix[3]).xyz;
+          float gust = sin(uWind * 1.8 + 0.72 * base.x + 0.43 * base.z);
+          transformed.x += (0.05 * gust + 0.025 * sin(uWind * 3.5 + base.z)) * uv.y * uv.y;`);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+        normal *= faceDirection;`);
+    };
+    return mat;
   }
 
   _makeHoloMat(tex) {
@@ -418,27 +486,30 @@ export class ChunkBuilder {
   }
 
   updateAnimatedTextures(dt) {
+    this.wind.value += dt;
     this.tex.water.map.offset.x = (this.tex.water.map.offset.x + dt * 0.045) % 1;
     this.tex.water.map.offset.y = (this.tex.water.map.offset.y + dt * 0.025) % 1;
     this.tex.water.bumpMap.offset.copy(this.tex.water.map.offset);
   }
 
-  buildChunk(chunkData) {
+  buildChunk(chunkData, generator) {
+    const { seed } = generator;
     const group = new THREE.Group();
     group.name = `chunk_${chunkData.cx}_${chunkData.cz}`;
     const originX = chunkData.cx * CHUNK_WORLD_SIZE;
     const originZ = chunkData.cz * CHUNK_WORLD_SIZE;
     group.position.set(originX, 0, originZ);
 
-    const disposableGeometries = [];
+    const disposables = [];
     const animables = [];
     const lightAnchors = [];
     const shaftMeshes = [];
 
-    this._buildSculptedTerrain(chunkData, group, disposableGeometries);
-    this._buildPainterlyTrees(chunkData, group);
-    this._buildBushes(chunkData, group);
-    this._buildFlowers(chunkData, group);
+    const scenery = buildLandscape(chunkData, seed);
+    this._buildSculptedTerrain(scenery, group, disposables);
+    this._buildPainterlyTrees(scenery, group);
+    this._buildBushes(scenery, group);
+    this._buildFlowers(scenery, group);
 
     for (const st of chunkData.structures) {
       this._buildStructure(
@@ -455,8 +526,31 @@ export class ChunkBuilder {
       );
     }
 
-    for (const pr of chunkData.props) {
-      this._buildProp(pr, pr.lx, pr.y, pr.lz, originX + pr.lx, originZ + pr.lz, group, animables, lightAnchors);
+    for (const pr of scenery.props) {
+      const prop = this._buildProp(pr, pr.lx, pr.y, pr.lz, originX + pr.lx, originZ + pr.lz, group, animables, lightAnchors);
+      if (pr.type === 'kiosk') {
+        const map = kioskMap(scenery, pr);
+        const glass = new THREE.MeshBasicMaterial({ map, color: new THREE.Color(1.5, 1.5, 1.5) });
+        const screen = new THREE.Mesh(this.geoms.panel, glass);
+        screen.position.set(0, 1.86, 0.4);
+        screen.scale.set(1.35, 1.35, 1);
+        prop.add(screen);
+        disposables.push(map, glass);
+      }
+    }
+
+    this._batchArchitecture(group, animables);
+
+    const plan = planDistrict(chunkData, generator);
+    const islandHeight = planIsland(chunkData, seed);
+    if (plan) {
+      this.skyDistrict.build(plan, group, animables);
+    } else if (islandHeight !== null) {
+      const island = this.models.island.clone();
+      island.position.set(CHUNK_WORLD_SIZE / 2, islandHeight, CHUNK_WORLD_SIZE / 2);
+      island.scale.setScalar(1.64);
+      group.add(island);
+      animables.push({ kind: 'island', obj: island, baseY: islandHeight, phase: originX });
     }
 
     return {
@@ -464,23 +558,59 @@ export class ChunkBuilder {
       cx: chunkData.cx,
       cz: chunkData.cz,
       data: chunkData,
+      pathMask: scenery.pathMask,
+      animatePopulation: this.population?.build(scenery, seed, group, disposables),
       group,
-      disposableGeometries,
+      disposables,
       animables,
       lightAnchors,
       shaftMeshes,
       dispose() {
-        for (const g of disposableGeometries) g.dispose();
+        for (const g of disposables) g.dispose();
+        group.traverse(obj => { if (obj.isInstancedMesh) obj.dispose(); });
         group.clear();
       },
     };
   }
 
-  _buildSculptedTerrain(chunkData, group, disposableGeometries) {
+  // Reuse one instance buffer per repeated static part. Never fold a
+  // moving child (sails, smoke, etc.) into its building's transform.
+  _batchArchitecture(group, animables) {
+    const moving = new Set(animables.map(a => a.obj));
+    const buckets = new Map();
+    const gather = parent => {
+      for (const child of parent.children) {
+        if (moving.has(child)) continue;
+        if (child.isGroup) gather(child);
+        if (child.geometry !== this.geoms.unitBox || child.isInstancedMesh) continue;
+        const key = [child.material.id, child.castShadow, child.receiveShadow].join(':');
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(child);
+      }
+    };
+    gather(group);
+    group.updateMatrixWorld(true);
+    const local = new THREE.Matrix4().copy(group.matrixWorld).invert();
+    for (const list of buckets.values()) {
+      if (list.length < 2) continue;
+      const first = list[0];
+      const batch = new THREE.InstancedMesh(first.geometry, first.material, list.length);
+      batch.castShadow = first.castShadow;
+      batch.receiveShadow = first.receiveShadow;
+      list.forEach((part, index) => {
+        batch.setMatrixAt(index, part.matrixWorld.premultiply(local));
+        part.removeFromParent();
+      });
+      group.add(batch);
+    }
+  }
+
+  _buildSculptedTerrain(chunkData, group, disposables) {
     const { heights, pathMask, biomeId } = chunkData;
     const vertCount = CHUNK_GRID * CHUNK_GRID;
     const positions = new Float32Array(vertCount * 3);
     const uvs = new Float32Array(vertCount * 2);
+    const shades = new Float32Array(vertCount * 3).fill(1);
     const blends = new Float32Array(vertCount * 2);
 
     const step = CHUNK_WORLD_SIZE / CHUNK_SEGMENTS;
@@ -506,6 +636,20 @@ export class ChunkBuilder {
       }
     }
 
+    // Soft contact shadows follow the ground, including on slopes.
+    for (const obj of [...chunkData.trees, ...chunkData.structures, ...chunkData.bushes, ...chunkData.props]) {
+      const radius = obj.dna ? radiusOf(obj) + 2 : obj.kind ? obj.scale * (obj.kind.startsWith('bush') ? 1.25 : 2.75) : 1.55;
+      for (let j = Math.max(1, Math.ceil((obj.lz - radius) / step)); j <= Math.min(CHUNK_SEGMENTS - 1, (obj.lz + radius) / step); j++) {
+        for (let i = Math.max(1, Math.ceil((obj.lx - radius) / step)); i <= Math.min(CHUNK_SEGMENTS - 1, (obj.lx + radius) / step); i++) {
+          const d = Math.hypot(i * step - obj.lx, j * step - obj.lz) / radius;
+          const k = 3 * (j * CHUNK_GRID + i);
+          const w = Math.max(0, 1 - d * d);
+          shades[k] *= 1 - w * 0.59;
+          shades[k + 1] *= 1 - w * 0.47;
+          shades[k + 2] *= 1 - w * 0.26;
+        }
+      }
+    }
     const indices = [];
     for (let gz = 0; gz < CHUNK_SEGMENTS; gz++) {
       for (let gx = 0; gx < CHUNK_SEGMENTS; gx++) {
@@ -520,11 +664,12 @@ export class ChunkBuilder {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geom.setAttribute('color', new THREE.BufferAttribute(shades, 3));
     geom.setAttribute('aBlend', new THREE.BufferAttribute(blends, 2));
     geom.setIndex(indices);
     geom.computeVertexNormals();
     geom.computeBoundingSphere();
-    disposableGeometries.push(geom);
+    disposables.push(geom);
 
     const mat = this.terrainMats[biomeId] || this.terrainMats.ABBEY_MEADOW;
     const terrainMesh = new THREE.Mesh(geom, mat);
@@ -533,7 +678,11 @@ export class ChunkBuilder {
     group.add(terrainMesh);
 
     if (hasWater) {
-      const waterMesh = new THREE.Mesh(this.geoms.waterPlane, this.waterMat);
+      // Use the same grid and diagonal as the land, so foam hugs the bank.
+      const water = this.geoms.waterPlane.clone();
+      water.setAttribute('depthBelow', new THREE.Float32BufferAttribute(heights.map(y => WATER_LEVEL - y), 1));
+      disposables.push(water);
+      const waterMesh = new THREE.Mesh(water, this.waterMat);
       waterMesh.position.set(CHUNK_WORLD_SIZE * 0.5, WATER_LEVEL, CHUNK_WORLD_SIZE * 0.5);
       waterMesh.receiveShadow = true;
       group.add(waterMesh);
@@ -550,35 +699,23 @@ export class ChunkBuilder {
       byKind[tr.kind].push(tr);
     }
 
-    const kindToMatKey = {
-      oak: 'treeOak',
-      sakura: 'treeSakura',
-      gold: 'treeGold',
-      teal: 'treeTeal',
-      orange: 'treeOrange',
-      autumnRed: 'treeAutumnRed',
-      birch: 'treeBirch',
-      pine: 'treePine',
-      pineGreen: 'treePineGreen',
-      cypress: 'treeCypress',
-      willow: 'treeWillow',
-      holoPalm: 'treeHoloPalm',
-    };
-
     const dummy = new THREE.Object3D();
     for (const [kind, list] of Object.entries(byKind)) {
-      const mat = this.mats[kindToMatKey[kind]];
+      const mat = this.mats['tree' + kind[0].toUpperCase() + kind.slice(1)];
       if (!mat) continue;
       const geom = kind === 'cypress' ? this.geoms.cypressCard : this.geoms.treeCard;
       const inst = new THREE.InstancedMesh(geom, mat, list.length);
       inst.castShadow = true;
-      inst.receiveShadow = true;
+      // Trees already have painted shade. Avoid a hard self-shadow seam
+      // between the sun-facing depth card and camera-facing colour card.
+      inst.receiveShadow = false;
       if (this.treeDepthMats[kind]) inst.customDepthMaterial = this.treeDepthMats[kind];
 
       list.forEach((tr, i) => {
-        dummy.position.set(tr.lx, tr.y - 0.16, tr.lz);
-        dummy.rotation.set(0, tr.rot || 0, 0);
-        dummy.scale.set(tr.scale, tr.scale, tr.scale);
+        dummy.position.set(tr.lx, tr.y - 0.21, tr.lz);
+        dummy.rotation.set(0, 0, 0);
+        const aspect = 0.98 + 0.13 * Math.sin(tr.rot || 0);
+        dummy.scale.set(tr.scale * aspect, tr.scale, tr.scale * aspect);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
       });
@@ -632,7 +769,7 @@ export class ChunkBuilder {
       list.forEach((fl, i) => {
         dummy.position.set(fl.lx, fl.y - 0.05, fl.lz);
         dummy.rotation.set(0, (fl.lx * 0.9 + fl.lz * 1.3) % Math.PI, 0);
-        dummy.scale.set(fl.scale, fl.scale, fl.scale);
+        dummy.scale.setScalar(fl.scale * 0.76);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
       });
@@ -689,6 +826,26 @@ export class ChunkBuilder {
     g.scale.set(sc, sc, sc);
     parent.add(g);
 
+    // Close the open triangular ends under pitched roofs.
+    const gable = (width, wallTop, rise, depth, mat) => {
+      const fill = new THREE.Mesh(this.geoms.gable, mat);
+      fill.scale.set(width, rise, depth);
+      fill.position.y = wallTop - 0.03;
+      fill.castShadow = fill.receiveShadow = true;
+      g.add(fill);
+    };
+
+    const dial = (x, y, z, scale, speed, tilt = 0) => {
+      const face = this.models.dial.clone();
+      face.position.set(x, y, z);
+      face.scale.setScalar(scale);
+      face.rotation.x = tilt;
+      g.add(face);
+      animables.push({ kind: 'spinZ', obj: face, speed, phase: wx + wz });
+    };
+    const strip = (x, y, z, w, h, d, pink = false) =>
+      this._addBox(g, w, h, d, x, y, z, pink ? this.mats.neonPink : this.mats.neonCyan, false, false);
+
     if (st.type === 'windmill') {
       // Octopath x Super Mario Hillside Windmill with Spinning Timber Sails!
       const base = new THREE.Mesh(this.geoms.daisCylinder, this.mats.abbeyStone);
@@ -717,7 +874,9 @@ export class ChunkBuilder {
       // Rotating 4-blade Windmill Hub!
       const hub = new THREE.Group();
       hub.position.set(0, 6.1, 1.85);
-      const axle = new THREE.Mesh(this.geoms.smallSphere, this.mats.timber);
+      dial(0, 6.1, 2.14, 0.73, -0.27);
+      dial(0, 6.95, 0, 1.81, 0.09, Math.PI / 2);
+      const axle = new THREE.Mesh(this.geoms.smallSphere, this.mats.neonPink);
       hub.add(axle);
       for (let i = 0; i < 4; i++) {
         const arm = new THREE.Group();
@@ -741,9 +900,14 @@ export class ChunkBuilder {
       rR.rotation.z = -0.62;
       this._addBox(g, 0.32, 0.32, 4.7, 0, 5.4, 0, this.mats.timber);
 
+      gable(4.5, 3.35, 1.91, 3.78, this.mats.creamTrim);
+      this._addBox(g, 0.15, 1.85, 0.18, 0, 4.22, 1.92, this.mats.timber);
       // Wide striped cafe awning + outdoor pastry display counter!
       const awn = this._addBox(g, 3.8, 0.16, 1.35, 0, 2.75, 2.45, awningMat);
       awn.rotation.x = 0.3;
+      strip(0, 2.53, 3.11, 3.82, 0.075, 0.07, true);
+      this._addBox(g, 1.04, 1.37, 0.14, 0, 4.05, 2.04, this.mats.bakerySign, false);
+      strip(0, 5.44, 0, 0.35, 0.08, 4.72);
       this._addBox(g, 2.6, 0.85, 0.72, -0.75, 0.95, 2.35, this.mats.timber);
       // Warm little golden pastries & loaves on counter!
       this._addBox(g, 0.45, 0.25, 0.35, -1.45, 1.5, 2.35, this.mats.hayGold);
@@ -785,11 +949,16 @@ export class ChunkBuilder {
           offset > 0 ? this.mats.awningGold : awningMat
         );
         canopy.rotation.x = 0.22;
+        this._addBox(stG, 2.45, 0.058, 0.035, 0, 0.98, 0.7, this.mats.neonCyan, false, false);
+        this._addBox(stG, 2.88, 0.075, 0.065, 0, 2.46, 0.98,
+          offset > 0 ? this.mats.neonPink : this.mats.neonCyan, false, false);
+        this._addBox(stG, 0.83, 1.1, 0.075, 0.88, 1.88, 0.71,
+          offset > 0 ? this.mats.marketSign : this.mats.bakerySign, false, false);
 
-        // Colorful produce crates on counter
-        this._addBox(stG, 0.6, 0.35, 0.55, -0.7, 1.2, 0, this.mats.roofPink);
-        this._addBox(stG, 0.6, 0.35, 0.55, 0.0, 1.2, 0, this.mats.hayGold);
-        this._addBox(stG, 0.6, 0.35, 0.55, 0.7, 1.2, 0, this.mats.roofMint);
+        const stock = offset < 0 ? 'bread' : dna.variant % 2 ? 'crystals' : 'fruit';
+        const trays = this.models[stock].clone();
+        trays.position.y = 1.03;
+        stG.add(trays);
         // Hanging glowing stall lantern
         this._addBox(stG, 0.24, 0.3, 0.24, 0, 2.35, 0.65, this.mats.lanternGlow, false, false);
         this._addGlowSprite(stG, 0, 2.35, 0.72, 1.8, false);
@@ -897,9 +1066,12 @@ export class ChunkBuilder {
       rR.rotation.z = -0.65;
       this._addBox(g, 1.05, 1.75, 0.2, 0, 1.65, 1.85, this.mats.warmDoor);
 
+      gable(4.2, 3.55, 1.82, 3.58, this.mats.alpineTimber);
       // Spinning Wooden Waterwheel mounted on side wall!
       const wheel = new THREE.Group();
-      wheel.position.set(2.35, 1.65, 0);
+      const axleY = st.wheelOffset ? 1.36 + (0.22 - wy) / sc : 1.65;
+      wheel.position.set(st.wheelOffset || 2.35, axleY, 0);
+      if (st.wheelOffset) this._addBox(g, 1.6, 0.23, 0.23, 2.65, axleY, 0, this.mats.timber);
       const rim = new THREE.Mesh(this.geoms.wheelRing, this.mats.timber);
       rim.rotation.y = Math.PI / 2;
       wheel.add(rim);
@@ -990,6 +1162,7 @@ export class ChunkBuilder {
       rL.rotation.z = 0.62;
       const rR = this._addBox(g, 3.8, 0.35, 5.0, 1.45, 4.9, 0, roofMat);
       rR.rotation.z = -0.62;
+      gable(5.1, 4, 1.9, 4.08, this.mats.abbeyStone);
       // Twin tall glowing stained-glass library windows + grand oak door
       this._addBox(g, 1.2, 2.2, 0.2, -1.45, 2.5, 2.1, this.mats.stainedGlass, false, false);
       this._addBox(g, 1.2, 2.2, 0.2, 1.45, 2.5, 2.1, this.mats.stainedGlass, false, false);
@@ -1002,7 +1175,14 @@ export class ChunkBuilder {
       curb.position.set(0, 0.55, 0);
       curb.scale.set(0.5, 1.8, 0.5);
       curb.castShadow = true;
-      g.add(curb);
+      g.add(curb, this.models.spring.clone());
+      const core = new THREE.Mesh(this.geoms.crystal, this.mats.crystalMat);
+      core.position.set(0, 1.86, 0);
+      core.scale.set(0.28, 0.48, 0.28);
+      g.add(core);
+      animables.push({ kind: 'crystal', obj: core, baseY: 1.86, phase: wz });
+      dial(0, 1.86, 0, 0.5, 0.42, 0.94);
+      strip(0, 3.88, 0, 0.1, 0.1, 2.61, true);
       this._addBox(g, 0.22, 2.4, 0.22, -1.05, 1.8, 0, this.mats.timber);
       this._addBox(g, 0.22, 2.4, 0.22, 1.05, 1.8, 0, this.mats.timber);
       const rL = this._addBox(g, 1.65, 0.2, 2.55, -0.62, 3.35, 0, roofMat);
@@ -1034,13 +1214,16 @@ export class ChunkBuilder {
       this._addGlowSprite(g, 0, 3.4, 0, 3.4, true);
       lightAnchors.push({ x: worldX, y: wy + 3.2, z: worldZ, color: 0x6ef7ee, intensity: 5.2, distance: 15 });
     } else if (st.type === 'abbey') {
-      // Rare Grand Christendom Stained-Glass Abbey Cathedral!
+      dial(0, 4.94, 3.32, 1.04, 0.12);
+      dial(0, 9.17, -1.8, 2.85, 0.11, Math.PI / 2);
+      // The rose window sits above the portal, framed by two copper spires.
+      gable(5.87, 4.9, 2.17, 5.98, this.mats.abbeyStone);
       this._addBox(g, 7.2, 1.0, 7.6, 0, 0.35, 0, this.mats.abbeyStone);
-      this._addBox(g, 3.2, 0.55, 1.2, 0, 0.45, 4.1, this.mats.abbeyStone);
+
       this._addBox(g, 5.8, 4.1, 6.0, 0, 2.85, 0, this.mats.abbeyStone);
-      const rLeft = this._addBox(g, 4.3, 0.36, 7.0, -1.68, 5.85, 0, roofMat);
+      const rLeft = this._addBox(g, 4.3, 0.36, 7.0, -1.68, 5.85, 0, this.mats.roofMint);
       rLeft.rotation.z = 0.64;
-      const rRight = this._addBox(g, 4.3, 0.36, 7.0, 1.68, 5.85, 0, roofMat);
+      const rRight = this._addBox(g, 4.3, 0.36, 7.0, 1.68, 5.85, 0, this.mats.roofMint);
       rRight.rotation.z = -0.64;
       this._addBox(g, 0.45, 0.45, 7.2, 0, 7.15, 0, this.mats.goldMetal);
 
@@ -1056,11 +1239,48 @@ export class ChunkBuilder {
 
       this._addBox(g, 0.2, 1.6, 0.2, 0, 12.7, -1.8, this.mats.goldMetal);
       this._addBox(g, 0.95, 0.2, 0.2, 0, 12.95, -1.8, this.mats.goldMetal);
-      this._addBox(g, 2.4, 2.6, 0.2, 0, 3.55, 3.04, this.mats.stainedGlass, false, false);
+      for (const side of [-1, 1]) {
+        const x = side * 2.82;
+        strip(x + 0.52 * side, 2.94, 3.48, 0.06, 3.32, 0.05, true);
+        strip(side * 1.68, 5.85, 3.52, 4.29, 0.086, 0.05).rotation.z = -side * 0.64;
+        strip(side * 0.86, 1.87, 3.38, 0.055, 2.10, 0.05);
+        strip(side * 1.62, 3.72, 3.12, 0.062, 1.06, 0.05, true);
+        this._addBox(g, 1.24, 5.76, 1.37, x, 3.44, 2.76, this.mats.abbeyStone);
+        for (const y of [1, 4.82, 6.25]) {
+          this._addBox(g, 1.44, 0.16, 1.54, x, y, 2.76, this.mats.creamTrim);
+        }
+        this._addBox(g, 1.34, 0.08, 1.52, x, 4.66, 2.76, this.mats.neonCyan, false);
+        this._addBox(g, 0.54, 0.98, 0.11, x, 5.55, 3.47, this.mats.stainedGlass, false);
+        const pennant = new THREE.Mesh(this.geoms.panel, this.mats.pennant);
+        pennant.position.set(x, 3.14, 3.49);
+        pennant.scale.set(1, 2.82, 1);
+        g.add(pennant);
+        const cap = new THREE.Mesh(this.geoms.spireRoof, this.mats.roofMint);
+        cap.position.set(x, 7.65, 2.76);
+        cap.scale.set(0.66, 1, 0.66);
+        cap.castShadow = true;
+        g.add(cap);
+        this._addBox(g, 0.1, 0.7, 0.1, x, 9.14, 2.76, this.mats.goldMetal);
+        this._addBox(g, 0.14, 3.4, 0.2, side * 1.61, 2.45, 3, this.mats.creamTrim);
+        this._addBox(g, 0.47, 1.63, 0.18, side * 1.98, 2.42, 3.03, this.mats.stainedGlass, false);
+        this._addBox(g, 0.25, 2.43, 0.44, side * 0.96, 2, 3.16, this.mats.creamTrim);
+        this._addBox(g, 1.58, 0.17, 0.37, side * 0.62, 3.48, 3.21, this.mats.goldMetal).rotation.z = -side * 0.55;
+      }
+      const rose = new THREE.Mesh(this.geoms.panel, this.mats.rose);
+      rose.position.set(0, 4.94, 3.16);
+      rose.scale.set(2.28, 2.28, 1);
+      const rim = new THREE.Mesh(this.geoms.roseRim, this.mats.goldMetal);
+      rim.position.copy(rose.position);
+      rim.position.z += 0.02;
+      g.add(rose, rim);
+      for (let i = 0; i < 3; i++) {
+        strip(0, 0.47 + 0.17 * i, 4.79 - 0.38 * i, 2.72 - 0.28 * i, 0.041, 0.02, i === 1);
+        this._addBox(g, 3.2 - 0.28 * i, 0.2, 0.4, 0, 0.43 + 0.17 * i, 4.58 - 0.38 * i, this.mats.creamTrim);
+      }
       this._addBox(g, 0.2, 2.2, 2.1, 2.94, 3.1, 0, this.mats.stainedGlass, false, false);
       this._addBox(g, 0.2, 2.2, 2.1, -2.94, 3.1, 0, this.mats.stainedGlass, false, false);
-      this._addBox(g, 1.5, 2.0, 0.24, 0, 1.85, 3.0, this.mats.warmDoor);
-      this._addGlowSprite(g, 0, 3.7, 3.35, 4.8, false);
+      this._addBox(g, 1.8, 2.36, 0.24, 0, 2.0, 3.0, this.mats.warmDoor);
+      this._addGlowSprite(g, 0, 4.94, 3.35, 3.4, false);
       this._addLightShaft(g, 0.7, 5.4, 3.6, 1.2, 1.1, false, shaftMeshes);
       lightAnchors.push({ x: worldX, y: wy + 3.8, z: worldZ + 2.4, color: 0xffd57a, intensity: 7.2, distance: 20 });
     } else if (st.type === 'cottage') {
@@ -1077,6 +1297,7 @@ export class ChunkBuilder {
       rR.rotation.z = -0.68;
       this._addBox(g, 0.32, 0.32, 4.48, 0, roofY + 1.0, 0, this.mats.timber);
 
+      gable(3.9, bodyH + 0.5, 1.86, 3.49, this.mats.creamTrim);
       // Variant 1: Side garden wing!
       if (dna.variant === 1) {
         this._addBox(g, 2.1, 2.1, 2.4, 2.6, 1.35, -0.3, wallMat);
@@ -1099,6 +1320,9 @@ export class ChunkBuilder {
       this._addBox(g, 1.1, 1.7, 0.2, 0, 1.45, 1.76, this.mats.warmDoor);
       const awning = this._addBox(g, 1.65, 0.16, 0.85, 0, 2.45, 2.1, awningMat);
       awning.rotation.x = 0.35;
+      strip(0, 2.31, 2.51, 1.68, 0.052, 0.055, dna.variant % 2 === 0);
+      dial(0, roofY, 1.82, 0.43, 0.19);
+      strip(0, 0.56, 1.96, 3.98, 0.045, 0.05);
       this._addBox(g, 0.26, 0.34, 0.26, 1.0, 2.25, 1.95, this.mats.lanternGlow, false, false);
       this._addGlowSprite(g, 1.0, 2.25, 2.02, 1.9, false);
 
@@ -1222,18 +1446,23 @@ export class ChunkBuilder {
     const sc = pr.scale || 1.0;
     parent.add(g);
 
-    if (pr.type === 'lamppost') {
-      const pole = new THREE.Mesh(this.geoms.lampPole, this.mats.darkIron);
-      pole.position.set(0, 1.85, 0);
-      pole.castShadow = true;
-      g.add(pole);
-      this._addBox(g, 0.78, 0.1, 0.1, 0, 3.0, 0, this.mats.darkIron);
-      const bulb = new THREE.Mesh(this.geoms.lanternBulb, this.mats.lanternGlow);
-      bulb.position.set(0, 3.65, 0);
-      bulb.scale.set(1.05, 1.25, 1.05);
-      g.add(bulb);
-      this._addGlowSprite(g, 0, 3.65, 0, 3.1, false);
-      lightAnchors.push({ x: worldX, y: wy + 3.7, z: worldZ, color: 0xffcb66, intensity: 6.0, distance: 16 });
+    if (this.models[pr.type]) {
+      g.add(this.models[pr.type].clone());
+      if (pr.type === 'relay') {
+        this._addGlowSprite(g, 0, 2.2, 0, 2.6, true);
+        lightAnchors.push({ x: worldX, y: wy + 2.1, z: worldZ, color: 0x44f5f5, intensity: 4, distance: 9 });
+      } else if (pr.type === 'solarTree') {
+        g.scale.setScalar(sc);
+        this._addGlowSprite(g, 0, 4.18, 0, 3.2);
+        animables.push({ kind: 'spinY', obj: g, phase: pr.rot, speed: 0.046 });
+        lightAnchors.push({ x: worldX, y: wy + 2.6 * sc, z: worldZ, color: 0x55fddd, intensity: 5, distance: 10 });
+      } else if (pr.type === 'kiosk') {
+        lightAnchors.push({ x: worldX, y: wy + 2, z: worldZ, color: 0xe43c91, intensity: 3, distance: 6 });
+      }
+    } else if (pr.type === 'lamppost') {
+      g.add(this.models.lantern.clone());
+      this._addGlowSprite(g, 0, 3.51, 0, 3.2);
+      lightAnchors.push({ x: worldX, y: wy + 3.42, z: worldZ, color: 0xffad46, intensity: 6.8, distance: 16 });
     } else if (pr.type === 'lanternPost') {
       this._addBox(g, 0.18, 2.7, 0.18, 0, 1.35, 0, this.mats.timber);
       this._addBox(g, 0.9, 0.14, 0.14, 0.35, 2.55, 0, this.mats.timber);
@@ -1274,9 +1503,11 @@ export class ChunkBuilder {
       this._addBox(g, 0.14, 0.6, 0.56, -0.78, 0.3, 0, this.mats.darkIron);
       this._addBox(g, 0.14, 0.6, 0.56, 0.78, 0.3, 0, this.mats.darkIron);
     } else if (pr.type === 'signpost') {
-      this._addBox(g, 0.16, 2.1, 0.16, 0, 1.05, 0, this.mats.timber);
-      this._addBox(g, 1.15, 0.34, 0.1, 0.3, 1.75, 0.06, this.mats.creamTrim);
-      this._addBox(g, 1.05, 0.32, 0.1, -0.25, 1.32, -0.06, this.mats.creamTrim);
+      this._addBox(g, 0.16, 2.1, 0.16, 0, 1.05, 0, this.mats.darkIron);
+      this._addBox(g, 0.037, 1.14, 0.032, 0, 0.575, 0.085, this.mats.neonCyan, false, false);
+      this._addBox(g, 0.18, 0.085, 0.18, 0, 2.09, 0, this.mats.neonPink, false, false);
+      this._addBox(g, 1.15, 0.34, 0.1, 0.3, 1.75, 0.11, this.mats.signRight);
+      this._addBox(g, 1.05, 0.32, 0.1, -0.25, 1.32, 0.11, this.mats.signLeft);
     } else if (pr.type === 'crates') {
       this._addBox(g, 0.78, 0.78, 0.78, -0.35, 0.42, 0, this.mats.timber);
       const brl = new THREE.Mesh(this.geoms.barrelCyl, this.mats.warmDoor);
@@ -1339,5 +1570,6 @@ export class ChunkBuilder {
         g.add(lotus);
       }
     }
+    return g;
   }
 }

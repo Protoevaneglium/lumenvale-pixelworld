@@ -1,14 +1,11 @@
 import { Noise2D, createRng, hashCoords } from './Noise.js';
 import { pickBiome, generatePlaceName } from './Biomes.js';
 
-// Lumenvale v0.3 — Macro-Landform World Generator
-// Dramatic mountains, deep sheltered valleys, big rolling hills, winding continuous rivers,
-// stepped plateaus, dense multi-species foliage, rare landmarks & ~100 curated distinct assets!
-
-export const CHUNK_SEGMENTS = 24;
-export const CHUNK_GRID = CHUNK_SEGMENTS + 1;
-export const CHUNK_WORLD_SIZE = 36.0;
-export const WATER_LEVEL = 0.0;
+import {
+  CHUNK_SEGMENTS, CHUNK_GRID, CHUNK_WORLD_SIZE, WATER_LEVEL,
+  siteQueries, radiusOf, connectDoors, offset, spaced,
+} from './SitePlan.js';
+export { CHUNK_SEGMENTS, CHUNK_GRID, CHUNK_WORLD_SIZE, WATER_LEVEL };
 
 function smoothstep(edge0, edge1, x) {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -134,68 +131,18 @@ export class ChunkGenerator {
     return mask;
   }
 
-  // Pick a distinct non-repetitive architectural archetype based on biome, elevation, water proximity & regional pacing
-  _pickArchetype(cx, cz, biomeId, h, nearWater, rng, isLandmarkCell) {
-    // Arches are now genuinely RARE special gateways (~3-4% chance)!
-    if (rng() < 0.035) {
-      return biomeId === 'NEON_SANCTUM' ? 'cyberArch' : 'stoneArch';
+  // Local maxima give hubs a one-chunk buffer, including across negative
+  // coordinates. No dependence on which neighbours have already been visited.
+  _isHub(cx, cz) {
+    if (Math.abs(cx) <= 1 && Math.abs(cz) <= 1) return false;
+    const rank = (x, z) => hashCoords(x, z, this.seed ^ 0x1981);
+    const here = rank(cx, cz);
+    for (let z = cz - 1; z <= cz + 1; z++) {
+      for (let x = cx - 1; x <= cx + 1; x++) {
+        if (rank(x, z) > here) return false;
+      }
     }
-
-    // Waterfront specialists when perched right next to a river or crystal lake!
-    if (nearWater && rng() < 0.58) {
-      const r = rng();
-      if (r < 0.42) return 'waterwheelMill';
-      if (r < 0.72) return 'lighthouse';
-      return 'bellPavilion';
-    }
-
-    // High mountain / ridge specialists!
-    if (h > 8.5) {
-      const r = rng();
-      if (r < 0.34) return 'watchtower';
-      if (r < 0.62) return 'observatory';
-      if (r < 0.82) return 'windmill';
-      return 'cottage'; // alpine chalet!
-    }
-
-    // Grand regional landmarks only appear in designated landmark cells so they NEVER spam every chunk!
-    if (isLandmarkCell) {
-      if (biomeId === 'ABBEY_MEADOW') {
-        const pool = ['abbey', 'clocktower', 'windmill', 'library', 'greenhouse'];
-        return pool[Math.floor(rng() * pool.length)];
-      }
-      if (biomeId === 'BLOSSOM_ORCHARD') {
-        const pool = ['windmill', 'bakery', 'greenhouse', 'clocktower', 'marketStall'];
-        return pool[Math.floor(rng() * pool.length)];
-      }
-      if (biomeId === 'LANTERN_WOODS') {
-        const pool = ['crystalShrine', 'library', 'watchtower', 'waterwheelMill', 'abbey'];
-        return pool[Math.floor(rng() * pool.length)];
-      }
-      if (biomeId === 'HIGHLAND_PEAKS') {
-        const pool = ['observatory', 'watchtower', 'windmill', 'abbey', 'clocktower'];
-        return pool[Math.floor(rng() * pool.length)];
-      }
-      if (biomeId === 'NEON_SANCTUM') {
-        const pool = ['cyberSpire', 'observatory', 'greenhouse', 'solarGardenPod', 'clocktower'];
-        return pool[Math.floor(rng() * pool.length)];
-      }
-      // CRYSTAL_HARBOR
-      const pool = ['lighthouse', 'bellPavilion', 'waterwheelMill', 'crystalShrine', 'marketStall'];
-      return pool[Math.floor(rng() * pool.length)];
-    }
-
-    // Everyday varied village / countryside structures (NOT just houses & churches!)
-    const everydayByBiome = {
-      ABBEY_MEADOW: ['bakery', 'marketStall', 'wellPlaza', 'windmill', 'cottage', 'library', 'greenhouse'],
-      BLOSSOM_ORCHARD: ['bakery', 'marketStall', 'greenhouse', 'windmill', 'wellPlaza', 'cottage'],
-      LANTERN_WOODS: ['watchtower', 'wellPlaza', 'library', 'cottage', 'crystalShrine', 'bellPavilion'],
-      HIGHLAND_PEAKS: ['watchtower', 'cottage', 'windmill', 'wellPlaza', 'observatory'],
-      NEON_SANCTUM: ['solarGardenPod', 'greenhouse', 'observatory', 'marketStall', 'bakery', 'clocktower'],
-      CRYSTAL_HARBOR: ['marketStall', 'bellPavilion', 'waterwheelMill', 'bakery', 'wellPlaza', 'cottage'],
-    };
-    const list = everydayByBiome[biomeId] || everydayByBiome.ABBEY_MEADOW;
-    return list[Math.floor(rng() * list.length)];
+    return true;
   }
 
   _makeDna(rng, biomeId) {
@@ -230,8 +177,6 @@ export class ChunkGenerator {
     // 1. Sample 25x25 continuous vertex heightfield & path weights
     const heights = new Array(CHUNK_GRID * CHUNK_GRID);
     const pathMask = new Array(CHUNK_GRID * CHUNK_GRID);
-    let minH = 999;
-    let maxH = -999;
 
     for (let gz = 0; gz < CHUNK_GRID; gz++) {
       for (let gx = 0; gx < CHUNK_GRID; gx++) {
@@ -239,55 +184,18 @@ export class ChunkGenerator {
         const wx = originX + gx * step;
         const wz = originZ + gz * step;
         const h = this.sampleWorldHeight(wx, wz);
-        if (h < minH) minH = h;
-        if (h > maxH) maxH = h;
         heights[idx] = Math.round(h * 100) / 100;
         pathMask[idx] = Math.round(this.samplePathMask(wx, wz, h) * 100) / 100;
       }
     }
 
-    const sampleLocalH = (lx, lz) => {
-      const fx = Math.max(0, Math.min(CHUNK_SEGMENTS - 0.001, (lx / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
-      const fz = Math.max(0, Math.min(CHUNK_SEGMENTS - 0.001, (lz / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
-      const x0 = Math.floor(fx);
-      const z0 = Math.floor(fz);
-      const tx = fx - x0;
-      const tz = fz - z0;
-      const h00 = heights[z0 * CHUNK_GRID + x0];
-      const h10 = heights[z0 * CHUNK_GRID + x0 + 1];
-      const h01 = heights[(z0 + 1) * CHUNK_GRID + x0];
-      const h11 = heights[(z0 + 1) * CHUNK_GRID + x0 + 1];
-      return (h00 + (h10 - h00) * tx) * (1 - tz) + (h01 + (h11 - h01) * tx) * tz;
-    };
-
-    const sampleLocalSlope = (lx, lz) => {
-      const d = 1.4;
-      const hx = Math.abs(sampleLocalH(lx + d, lz) - sampleLocalH(lx - d, lz)) / (2 * d);
-      const hz = Math.abs(sampleLocalH(lx, lz + d) - sampleLocalH(lx, lz - d)) / (2 * d);
-      return Math.hypot(hx, hz);
-    };
-
-    const isNearWater = (lx, lz) => {
-      for (const [dx, dz] of [[4, 0], [-4, 0], [0, 4], [0, -4]]) {
-        const nx = Math.max(1, Math.min(CHUNK_WORLD_SIZE - 1, lx + dx));
-        const nz = Math.max(1, Math.min(CHUNK_WORLD_SIZE - 1, lz + dz));
-        if (sampleLocalH(nx, nz) <= WATER_LEVEL + 0.15) return true;
-      }
-      return false;
-    };
-
+    const site = siteQueries({ heights, pathMask });
+    const { height: sampleLocalH, slope: sampleLocalSlope } = site;
     const footprints = [];
-    const isClear = (lx, lz, rad, maxSlope = 0.45) => {
-      if (lx < rad + 2.0 || lx > CHUNK_WORLD_SIZE - rad - 2.0) return false;
-      if (lz < rad + 2.0 || lz > CHUNK_WORLD_SIZE - rad - 2.0) return false;
-      const h = sampleLocalH(lx, lz);
-      if (h < WATER_LEVEL + 0.4) return false;
-      if (sampleLocalSlope(lx, lz) > maxSlope) return false;
-      for (const fp of footprints) {
-        if (Math.hypot(lx - fp.x, lz - fp.z) < rad + fp.r) return false;
-      }
-      return true;
-    };
+    const isClear = (lx, lz, r, maxSlope) =>
+      Math.min(lx, lz, CHUNK_WORLD_SIZE - lx, CHUNK_WORLD_SIZE - lz) > r + 0.3 &&
+      sampleLocalH(lx, lz) > 0.4 && sampleLocalSlope(lx, lz) <= maxSlope &&
+      spaced(lx, lz, footprints, r);
 
     const flattenPad = (lx, lz, innerR, outerR, addPlaza = false) => {
       const targetH = Math.max(0.65, sampleLocalH(lx, lz));
@@ -310,15 +218,16 @@ export class ChunkGenerator {
     };
 
     const structures = [];
+    const origin = cx === 0 && cz === 0;
     const trees = [];
     const bushes = [];
     const props = [];
     const flowers = [];
 
     // 2. Origin Chunk (0, 0) — Welcoming Showcase Village (Abbey + Bakery + Windmill + Market + Lampposts!)
-    if (cx === 0 && cz === 0) {
+    if (origin) {
       const abbeyY = flattenPad(18, 9.0, 4.4, 7.2, true);
-      footprints.push({ x: 18, z: 9.0, r: 5.4 });
+      footprints.push({ lx: 18, lz: 9.0, r: 5.4 });
       structures.push({
         type: 'abbey',
         lx: 18,
@@ -329,7 +238,7 @@ export class ChunkGenerator {
       });
 
       const bakY = flattenPad(8.8, 17.5, 2.8, 5.0, false);
-      footprints.push({ x: 8.8, z: 17.5, r: 4.0 });
+      footprints.push({ lx: 8.8, lz: 17.5, r: 4.0 });
       structures.push({
         type: 'bakery',
         lx: 8.8,
@@ -340,7 +249,7 @@ export class ChunkGenerator {
       });
 
       const millY = flattenPad(27.5, 11.5, 2.8, 5.0, false);
-      footprints.push({ x: 27.5, z: 11.5, r: 4.2 });
+      footprints.push({ lx: 27.5, lz: 11.5, r: 4.2 });
       structures.push({
         type: 'windmill',
         lx: 27.5,
@@ -351,7 +260,7 @@ export class ChunkGenerator {
       });
 
       const mktY = flattenPad(12.2, 26.0, 2.2, 4.0, true);
-      footprints.push({ x: 12.2, z: 26.0, r: 3.2 });
+      footprints.push({ lx: 12.2, lz: 26.0, r: 3.2 });
       structures.push({
         type: 'marketStall',
         lx: 12.2,
@@ -362,7 +271,7 @@ export class ChunkGenerator {
       });
 
       const wellY = flattenPad(22.5, 19.2, 1.8, 3.4, true);
-      footprints.push({ x: 22.5, z: 19.2, r: 2.5 });
+      footprints.push({ lx: 22.5, lz: 19.2, r: 2.5 });
       structures.push({
         type: 'wellPlaza',
         lx: 22.5,
@@ -374,86 +283,138 @@ export class ChunkGenerator {
 
       // Iconic Narnia Lampposts + cozy village props
       for (const [lx, lz] of [[14.5, 16.5], [15.5, 23.0], [21.8, 14.5]]) {
-        footprints.push({ x: lx, z: lz, r: 1.3 });
+        footprints.push({ lx, lz, r: 1.3 });
         props.push({ type: 'lamppost', lx, lz, y: sampleLocalH(lx, lz) });
       }
-      props.push({ type: 'signpost', lx: 19.5, lz: 25.0, y: sampleLocalH(19.5, 25.0), rot: -0.4 });
+      props.push({ type: 'signpost', lx: 16.02, lz: 26.0, y: sampleLocalH(16.02, 26.0), rot: 0.62 });
       props.push({ type: 'bench', lx: 14.8, lz: 19.5, y: sampleLocalH(14.8, 19.5), rot: Math.PI / 2 });
       props.push({ type: 'hayBale', lx: 29.8, lz: 15.0, y: sampleLocalH(29.8, 15.0), rot: 0.6 });
     } else {
-      // 3. Regional Anti-Repetition Settlement vs Wilderness Pacing!
-      // Decide whether this chunk is Wild Nature (~42%), Cozy Outpost (~36%), or Regional Landmark/Hamlet (~22%)
-      const settlementNoise = this.groveNoise.fbm(cx * 0.38 + 11.2, cz * 0.38 - 7.4, 2);
-      const isHighMountainChunk = minH > 11.5;
+      const hub = this._isHub(cx, cz);
+      const habitability = this.groveNoise.fbm(cx * 0.38 + 11.2, cz * 0.38 - 7.4, 2);
+      const hasRoad = pathMask.some((v, i) => v > 0.55 && heights[i] > 0.6);
+      const count = hub ? 3 + Math.floor(rng() * 2)
+        : habitability > 0.08 && hasRoad ? 2 : habitability > -0.08 && hasRoad ? 1
+        : rng() < 0.17 ? 1 : 0;
+      const pick = list => list[Math.floor(rng() * list.length)];
+      const landmarks = {
+        ABBEY_MEADOW: ['abbey', 'clocktower', 'windmill', 'library'],
+        BLOSSOM_ORCHARD: ['windmill', 'clocktower', 'greenhouse'],
+        LANTERN_WOODS: ['crystalShrine', 'stoneArch', 'library'],
+        HIGHLAND_PEAKS: ['observatory', 'watchtower', 'abbey'],
+        NEON_SANCTUM: ['cyberSpire', 'cyberArch', 'observatory'],
+        CRYSTAL_HARBOR: ['bellPavilion', 'crystalShrine', 'clocktower'],
+      };
+      const trades = {
+        ABBEY_MEADOW: ['bakery', 'windmill', 'greenhouse'],
+        BLOSSOM_ORCHARD: ['greenhouse', 'bakery', 'marketStall'],
+        LANTERN_WOODS: ['library', 'bellPavilion', 'crystalShrine'],
+        HIGHLAND_PEAKS: ['watchtower', 'windmill', 'observatory'],
+        NEON_SANCTUM: ['solarGardenPod', 'greenhouse', 'marketStall'],
+        CRYSTAL_HARBOR: ['bellPavilion', 'greenhouse', 'bakery'],
+      };
+      const used = type => structures.some(s => s.type === type);
+      for (let slot = 0; slot < count; slot++) {
+        // Score alternative sites before levelling any land. Leave the road
+        // itself free. Later buildings prefer the first one's neighbourhood.
+        let best = null;
+        for (let attempt = 0; attempt < 32; attempt++) {
+          const lx = 6 + rng() * 24, lz = 6 + rng() * 24;
+          if (!isClear(lx, lz, 3.7, 0.35) || site.road(lx, lz) > 0.5) continue;
+          const lane = site.nearest(lx, lz, (h, w) => h > 0.4 && w > 0.6, 21);
+          const shore = site.nearest(lx, lz, h => h < -0.05, 5.5);
+          const center = structures[0] || { lx: 18, lz: 18 };
+          const d = Math.hypot(lx - center.lx, lz - center.lz);
+          const score = Math.abs((lane?.d ?? 14) - 5) * 0.55 + Math.abs(d - 10) * 0.18 +
+            sampleLocalSlope(lx, lz) * 6 + rng() * 2 - (shore ? 2 : 0);
+          if (!best || score < best.score) best = { lx, lz, score, lane, shore, center };
+        }
+        if (!best) break;
+        const { lx, lz, lane, shore, center } = best;
+        const h = sampleLocalH(lx, lz);
+        const dna = this._makeDna(rng, biome.id);
+        const aim = lane || center;
+        let rot = Math.atan2(aim.lx - lx, aim.lz - lz);
+        let type;
+        if (shore && !used('lighthouse') && !used('waterwheelMill')) {
+          // The wheel is on local +X. Only allow it if its rim reaches water.
+          const wheelRot = Math.atan2(lz - shore.lz, shore.lx - lx);
+          const rim = offset({ lx, lz, rot: wheelRot }, 0, 3.4 * dna.scale);
+          if (h < 1.15 && sampleLocalH(rim.lx, rim.lz) < -0.12) {
+            type = 'waterwheelMill';
+            rot = wheelRot;
+          } else if ((hub || rng() < 0.055) && shore.d < 5) type = 'lighthouse';
+        }
+        if (!type && h > 9) type = pick(['observatory', 'watchtower', 'cottage'].filter(t => !used(t)));
+        if (!type && hub && slot === 0) type = pick(landmarks[biome.id]);
+        if (!type && !lane && !hub) type = pick(['cottage', 'watchtower', 'crystalShrine'].filter(t => !used(t)));
+        if (!type && !used('cottage') && (slot === 1 || rng() < 0.35)) type = 'cottage';
+        if (!type) {
+          const options = [...trades[biome.id]];
+          if (hub && slot > 1) options.push('wellPlaza', 'marketStall');
+          type = pick(options.filter(t => !used(t))) || 'cottage';
+        }
+        const building = { type, lx, lz, rot, dna };
+        const radius = radiusOf(building);
+        if (!isClear(lx, lz, radius + 0.75, 0.35)) continue;
+        const door = offset(building, radius + 0.45);
+        if (sampleLocalH(door.lx, door.lz) < 0.4) continue;
+        const pad = type === 'waterwheelMill' ? 1.55 : radius;
+        const before = type === 'waterwheelMill' ? heights.slice() : null;
+        building.y = flattenPad(lx, lz, pad, pad + (type === 'waterwheelMill' ? 0.5 : 1.7),
+          type === 'wellPlaza' || type === 'marketStall' || type === 'abbey');
+        if (type === 'waterwheelMill') {
+          building.wheelOffset = 3.4;
+          const rim = offset(building, 0, building.wheelOffset * dna.scale);
+          if (sampleLocalH(rim.lx, rim.lz) >= 0) {
+            heights.splice(0, heights.length, ...before);
+            continue;
+          }
+        }
+        structures.push(building);
+        footprints.push({ lx, lz, r: radius + 0.5 });
+      }
+    }
 
-      // Regional 2x2 macro-cell landmark lottery so grand buildings are genuinely rare & unforgettable!
-      const regionHash = hashCoords(Math.floor(cx / 2), Math.floor(cz / 2), this.seed ^ 0x33a1);
-      const landmarkSubX = regionHash & 1;
-      const landmarkSubZ = (regionHash >> 1) & 1;
-      const isLandmarkCell =
-        (((cx % 2) + 2) % 2) === landmarkSubX &&
-        (((cz % 2) + 2) % 2) === landmarkSubZ &&
-        ((regionHash >> 3) % 3 !== 0); // ~1 in 6 chunks gets a true grand regional landmark!
-
-      let targetBuildings = 0;
-      if (isLandmarkCell) targetBuildings = 1 + (rng() < 0.4 ? 1 : 0);
-      else if (settlementNoise > 0.14 && !isHighMountainChunk) targetBuildings = 2;
-      else if (settlementNoise > -0.1 && !isHighMountainChunk) targetBuildings = 1;
-      else targetBuildings = 0; // Pure untamed scenic wilderness (forests, valleys, mountains, rivers)!
-
-      for (let i = 0; i < targetBuildings; i++) {
-        for (let attempt = 0; attempt < 22; attempt++) {
-          const lx = 6 + rng() * (CHUNK_WORLD_SIZE - 12);
-          const lz = 6 + rng() * (CHUNK_WORLD_SIZE - 12);
-          const h = sampleLocalH(lx, lz);
-          const nearW = isNearWater(lx, lz);
-          const type = this._pickArchetype(cx, cz, biome.id, h, nearW, rng, isLandmarkCell && i === 0);
-
-          const isGrand = ['abbey', 'cyberSpire', 'observatory', 'clocktower', 'windmill', 'lighthouse'].includes(type);
-          const rad = isGrand ? 5.0 : 3.6;
-          if (!isClear(lx, lz, rad, isGrand ? 0.38 : 0.46)) continue;
-
-          const y = flattenPad(lx, lz, isGrand ? 3.8 : 2.5, isGrand ? 6.8 : 4.8, isGrand || type === 'marketStall' || type === 'wellPlaza');
-          footprints.push({ x: lx, z: lz, r: rad });
-          const dna = this._makeDna(rng, biome.id);
-          structures.push({
-            type,
-            lx,
-            lz,
-            y,
-            rot: (rng() - 0.5) * Math.PI * 1.4,
-            dna,
-          });
-          break;
+    connectDoors({ structures, heights, pathMask });
+    // Furniture belongs to a trade or a trail. Wilderness has small groups
+    // of natural features instead of a fixed quota of village objects.
+    if (!origin) {
+      const furniture = {
+        bakery: ['crates', 'planter'], greenhouse: ['planter'], marketStall: ['crates'],
+        cottage: ['planter', 'crates'], windmill: ['hayBale'], waterwheelMill: ['crates'],
+        abbey: ['bench', 'lamppost'], library: ['bench'], wellPlaza: ['bench', 'lamppost'],
+        cyberSpire: ['holoSign'], solarGardenPod: ['holoSign'],
+      };
+      for (const s of structures) {
+        const options = furniture[s.type] || ['lanternPost'];
+        for (const side of [-1, 1]) {
+          if (rng() < 0.28) continue;
+          const { lx, lz } = offset(s, radiusOf(s) + 1.1, side * (2.5 + rng() * 1.3));
+          if (!isClear(lx, lz, 1.25, 0.28) || site.road(lx, lz) > 0.38) continue;
+          const type = options[side === 1 ? options.length - 1 : 0];
+          props.push({ type, lx, lz, y: sampleLocalH(lx, lz), rot: s.rot - side * 0.72, holo: s.dna.holo });
+          footprints.push({ lx, lz, r: 1.25 });
         }
       }
-
-      // 4. Curated Natural & Village Micro-Props (Boulders, Cairns, Logs, Benches, Barrels, Signposts, Lampposts!)
-      const propPool =
-        targetBuildings > 0
-          ? ['lamppost', 'bench', 'crates', 'signpost', 'planter', 'hayBale', 'lanternPost', 'holoSign', 'boulder']
-          : ['boulder', 'cairn', 'fallenLog', 'crystalCluster', 'signpost', 'lamppost', 'lanternPost'];
-
-      const propTarget = targetBuildings > 0 ? 5 : 6;
-      for (let i = 0; i < propTarget; i++) {
-        for (let attempt = 0; attempt < 12; attempt++) {
-          const lx = 3 + rng() * (CHUNK_WORLD_SIZE - 6);
-          const lz = 3 + rng() * (CHUNK_WORLD_SIZE - 6);
-          if (!isClear(lx, lz, 1.4, 0.72)) continue;
-          footprints.push({ x: lx, z: lz, r: 1.35 });
-          const pType = propPool[Math.floor(rng() * propPool.length)];
-          props.push({
-            type: pType,
-            lx,
-            lz,
-            y: sampleLocalH(lx, lz),
-            rot: rng() * Math.PI * 2,
-            scale: 0.75 + rng() * 0.65,
-            holo: ALL_HOLOS[Math.floor(rng() * ALL_HOLOS.length)],
-          });
-          break;
-        }
+      const wild = !structures.length;
+      const target = Math.floor(rng() * (wild ? 6 : 3)) + 1;
+      for (let n = 0; n < target * 4 && footprints.length < structures.length + target; n++) {
+        const lx = 2 + rng() * 32, lz = 2 + rng() * 32;
+        if (!isClear(lx, lz, 1.4, 0.4) || site.road(lx, lz) > 0.25) continue;
+        const y = sampleLocalH(lx, lz);
+        const trail = site.nearest(lx, lz, (_, w) => w > 0.5, 3.4);
+        const type = trail && trail.d > 1.25 && !props.some(p => p.type === 'signpost')
+          ? y > 8 ? 'cairn' : 'signpost'
+          : y > 8 || y < 1 ? 'boulder'
+          : biome.id === 'NEON_SANCTUM' || rng() < 0.14 ? 'crystalCluster'
+          : biome.id === 'LANTERN_WOODS' || rng() < 0.38 ? 'fallenLog' : 'boulder';
+        const rot = trail ? Math.atan2(trail.lx - lx, trail.lz - lz) : rng() * Math.PI * 2;
+        props.push({ type, lx, lz, y, rot, scale: 0.8 + rng() * 0.55 });
+        footprints.push({ lx, lz, r: 1.4 });
       }
+    } else {
+      for (const p of props) if (p.type !== 'lamppost') footprints.push({ ...p, r: 1 });
     }
 
     // 5. Lush Multi-Species Foliage Ecosystem! (12 Tree Species + Altitude Adaptation + Riverbank Willows!)
@@ -471,11 +432,27 @@ export class ChunkGenerator {
         ? 18
         : 15;
     const treeTarget = Math.round(baseTreeCount * forestDensity);
+    const dominant = biome.treeTypes[Math.floor(rng() * biome.treeTypes.length)];
+    const plant = (lx, lz, kind, scale) => {
+      footprints.push({ lx, lz, r: 0.95 });
+      trees.push({ lx, lz, y: sampleLocalH(lx, lz), kind, scale, rot: rng() * Math.PI * 2 });
+    };
+    if (origin) {
+      for (const [x, z, kind, size] of [
+        [11.9, 13, 'sakura', 1.65], [24, 9, 'cypress', 1.48], [12.7, 7, 'cypress', 1.26],
+        [8.2, 9, 'oak', 1.45], [29, 18, 'gold', 1.3], [12, 21.2, 'oak', 1.42],
+        [24.5, 27, 'willow', 1.45], [6.2, 23, 'birch', 1.28], [22, 4, 'oak', 1.48],
+      ]) if (sampleLocalH(x, z) > 0.1) plant(x, z, kind, size);
+    }
 
-    for (let i = 0; i < treeTarget; i++) {
+
+    for (let i = 0; i < treeTarget * 4 && trees.length < treeTarget; i++) {
       const lx = 1.8 + rng() * (CHUNK_WORLD_SIZE - 3.6);
       const lz = 1.8 + rng() * (CHUNK_WORLD_SIZE - 3.6);
-      if (!isClear(lx, lz, 1.7, 0.62)) continue;
+      if (!isClear(lx, lz, 1.25, 0.6) || site.road(lx, lz) > 0.28) continue;
+      if (origin && lx > 11 && lx < 26 && lz > 6 && lz < 31) continue;
+      const grove = this.groveNoise.sample((originX + lx) * 0.065, (originZ + lz) * 0.065);
+      if (grove < -0.05 && rng() < 0.85) continue;
 
       const gx = Math.min(CHUNK_SEGMENTS, Math.round((lx / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
       const gz = Math.min(CHUNK_SEGMENTS, Math.round((lz / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
@@ -491,24 +468,25 @@ export class ChunkGenerator {
       } else if (y < WATER_LEVEL + 1.1 && rng() < 0.62) {
         kind = biome.id === 'NEON_SANCTUM' ? 'holoPalm' : 'willow'; // Graceful waterside willows!
       } else {
-        kind = biome.treeTypes[Math.floor(rng() * biome.treeTypes.length)];
+        kind = rng() < 0.55 ? dominant : biome.treeTypes[Math.floor(rng() * biome.treeTypes.length)];
       }
 
-      footprints.push({ x: lx, z: lz, r: 1.55 });
+
       // Wide natural size range: young saplings to towering ancient canopy trees!
       const isAncient = rng() < 0.14;
       const scale = isAncient ? 1.38 + rng() * 0.42 : 0.72 + rng() * 0.56;
-      trees.push({ lx, lz, y, kind, scale, rot: rng() * Math.PI * 2 });
+      plant(lx, lz, kind, scale);
     }
 
     // 6. Rich Undergrowth Foliage: Ferns, Flowering Bushes, Berries, Lavender, Mushrooms & River Cattails!
-    const bushTarget = 28;
+    const bushTarget = 46;
     for (let i = 0; i < bushTarget; i++) {
       const lx = 1.4 + rng() * (CHUNK_WORLD_SIZE - 2.8);
       const lz = 1.4 + rng() * (CHUNK_WORLD_SIZE - 2.8);
       const y = sampleLocalH(lx, lz);
       if (y < WATER_LEVEL - 0.1 || y > 15.5) continue;
-      if (sampleLocalSlope(lx, lz) > 0.68) continue;
+      if (sampleLocalSlope(lx, lz) > 0.62 || site.road(lx, lz) > 0.28 ||
+          !spaced(lx, lz, footprints, 0.35)) continue;
 
       const gx = Math.min(CHUNK_SEGMENTS, Math.round((lx / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
       const gz = Math.min(CHUNK_SEGMENTS, Math.round((lz / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
@@ -523,6 +501,7 @@ export class ChunkGenerator {
         kind = biome.bushTypes[Math.floor(rng() * biome.bushTypes.length)];
       }
 
+      footprints.push({ lx, lz, r: 0.6 });
       bushes.push({ lx, lz, y: Math.max(WATER_LEVEL - 0.05, y), kind, scale: 0.72 + rng() * 0.62 });
     }
 
@@ -532,9 +511,10 @@ export class ChunkGenerator {
       const lz = 0.8 + rng() * (CHUNK_WORLD_SIZE - 1.6);
       const y = sampleLocalH(lx, lz);
       if (y < WATER_LEVEL - 0.15) {
-        if (rng() < 0.18) {
+        if (rng() < 0.08 && spaced(lx, lz, footprints, 0.65)) {
+          footprints.push({ lx, lz, r: 0.65 });
           props.push({
-            type: rng() < 0.25 ? 'waterLantern' : 'lilyPad',
+            type: structures.length && rng() < 0.2 ? 'waterLantern' : 'lilyPad',
             lx,
             lz,
             y: WATER_LEVEL + 0.04,
@@ -546,7 +526,8 @@ export class ChunkGenerator {
       if (y < WATER_LEVEL + 0.18 || y > 14.2 || sampleLocalSlope(lx, lz) > 0.58) continue;
       const gx = Math.min(CHUNK_SEGMENTS, Math.round((lx / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
       const gz = Math.min(CHUNK_SEGMENTS, Math.round((lz / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
-      if (pathMask[gz * CHUNK_GRID + gx] > 0.34) continue;
+      if (pathMask[gz * CHUNK_GRID + gx] > 0.34 || site.road(lx, lz) > 0.35 ||
+          !spaced(lx, lz, footprints, 0.05)) continue;
 
       const roll = rng();
       const kind =
@@ -560,6 +541,7 @@ export class ChunkGenerator {
 
     return {
       v: 3,
+      planned: true,
       cx,
       cz,
       biomeId: biome.id,

@@ -1,4 +1,5 @@
-import { CHUNK_WORLD_SIZE, CHUNK_SEGMENTS, CHUNK_GRID, WATER_LEVEL } from './ChunkGenerator.js';
+import { CHUNK_WORLD_SIZE, WATER_LEVEL } from './ChunkGenerator.js';
+import { sampleGrid } from './SitePlan.js';
 import { chunkKey } from './WorldStore.js';
 
 // Streams chunks smoothly around the camera focus point.
@@ -36,7 +37,7 @@ export class WorldStreamer {
     };
   }
 
-  update(focusX, focusZ, elapsed, maxBuildsPerFrame = 2) {
+  update(focusX, focusZ, elapsed, maxBuildsPerFrame = 2, yaw = 0) {
     const { cx, cz } = this.worldToChunk(focusX, focusZ);
 
     if (cx !== this.currentCenter.cx || cz !== this.currentCenter.cz) {
@@ -74,7 +75,7 @@ export class WorldStreamer {
         freshlyFormed = true;
       }
 
-      const builtChunk = this.builder.buildChunk(chunkData);
+      const builtChunk = this.builder.buildChunk(chunkData, this.generator);
       this.scene.add(builtChunk.group);
       this.activeChunks.set(key, builtChunk);
       built++;
@@ -86,8 +87,12 @@ export class WorldStreamer {
 
     // Animate windmills, waterwheels, lighthouse beams, crystals, holograms & chimney smoke!
     for (const chunk of this.activeChunks.values()) {
+      chunk.animatePopulation?.(elapsed, yaw);
       for (const a of chunk.animables) {
-        if (a.kind === 'holo') {
+        if (a.kind === 'island') {
+          a.obj.position.y = a.baseY + Math.sin(elapsed * 0.31 + a.phase) * 0.54;
+          a.obj.rotation.y = 0.26 * Math.sin(elapsed * 0.12 + a.phase);
+        } else if (a.kind === 'holo') {
           a.obj.position.y = a.baseY + Math.sin(elapsed * 2.1 + a.phase) * 0.16;
           a.obj.rotation.y = Math.sin(elapsed * 0.8 + a.phase) * 0.25;
         } else if (a.kind === 'crystal') {
@@ -162,7 +167,7 @@ export class WorldStreamer {
     return out;
   }
 
-  // Bilinearly sample smooth sculpted terrain elevation at any world (x, z)
+  // Match the terrain triangles used for foliage and walkers.
   _sampleRawHeightAndPath(worldX, worldZ) {
     const { cx, cz } = this.worldToChunk(worldX, worldZ);
     const chunk = this.store.get(cx, cz);
@@ -171,33 +176,13 @@ export class WorldStreamer {
     }
     const lx = worldX - cx * CHUNK_WORLD_SIZE;
     const lz = worldZ - cz * CHUNK_WORLD_SIZE;
-    const fx = Math.max(0, Math.min(CHUNK_SEGMENTS - 0.001, (lx / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
-    const fz = Math.max(0, Math.min(CHUNK_SEGMENTS - 0.001, (lz / CHUNK_WORLD_SIZE) * CHUNK_SEGMENTS));
-    const x0 = Math.floor(fx);
-    const z0 = Math.floor(fz);
-    const tx = fx - x0;
-    const tz = fz - z0;
-
-    const i00 = z0 * CHUNK_GRID + x0;
-    const i10 = i00 + 1;
-    const i01 = (z0 + 1) * CHUNK_GRID + x0;
-    const i11 = i01 + 1;
-
-    const h00 = chunk.heights[i00];
-    const h10 = chunk.heights[i10];
-    const h01 = chunk.heights[i01];
-    const h11 = chunk.heights[i11];
-    const h = (h00 + (h10 - h00) * tx) * (1 - tz) + (h01 + (h11 - h01) * tx) * tz;
-
-    const p00 = chunk.pathMask ? chunk.pathMask[i00] : 0;
-    const p10 = chunk.pathMask ? chunk.pathMask[i10] : 0;
-    const p01 = chunk.pathMask ? chunk.pathMask[i01] : 0;
-    const p11 = chunk.pathMask ? chunk.pathMask[i11] : 0;
-    const pathW = (p00 + (p10 - p00) * tx) * (1 - tz) + (p01 + (p11 - p01) * tx) * tz;
-
-    const cellStep = CHUNK_WORLD_SIZE / CHUNK_SEGMENTS;
-    const slope = Math.hypot((h10 - h00) / cellStep, (h01 - h00) / cellStep);
-
+    const h = sampleGrid(chunk.heights, lx, lz);
+    const pathMask = this.activeChunks.get(chunkKey(cx, cz))?.pathMask || chunk.pathMask;
+    const pathW = pathMask ? sampleGrid(pathMask, lx, lz) : 0;
+    const slope = Math.hypot(
+      sampleGrid(chunk.heights, lx + 1, lz) - sampleGrid(chunk.heights, lx - 1, lz),
+      sampleGrid(chunk.heights, lx, lz + 1) - sampleGrid(chunk.heights, lx, lz - 1)
+    ) * 0.5;
     return { h, pathW, slope, biomeId: chunk.biomeId || 'ABBEY_MEADOW' };
   }
 

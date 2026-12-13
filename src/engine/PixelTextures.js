@@ -16,8 +16,8 @@ function makeCanvas(w, h) {
 function toTex(canvas, { repeat = false, srgb = true, linear = false } = {}) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = linear ? THREE.LinearFilter : THREE.NearestFilter;
-  tex.minFilter = linear ? THREE.LinearMipmapLinearFilter : THREE.NearestFilter;
-  tex.generateMipmaps = linear;
+  tex.minFilter = linear ? THREE.LinearMipmapLinearFilter : THREE.NearestMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
@@ -120,52 +120,40 @@ function paintPainterlyGrass(palette, flowerColors, seed) {
   };
 }
 
+// Broken courses of sandstone set in earth, with little chips, moss and
+// contrasting bevels. Every course wraps exactly at the texture seam.
 function paintStorybookCobble() {
-  const size = 64;
-  const { canvas, ctx } = makeCanvas(size, size);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const n = tileNoise(x, y, size, 303);
-      ctx.fillStyle = n > 0.56 ? '#8aa36a' : '#8c7e62';
-      ctx.fillRect(x, y, 1, 1);
-    }
-  }
+  const { canvas, ctx } = makeCanvas(96, 96);
   const tones = [
-    ['#f5e6c8', '#fff6e0', '#d8c096', '#b89e74'],
-    ['#edd8b4', '#faebd0', '#ceb489', '#aa8f66'],
-    ['#f0dec2', '#fff3db', '#d4bb94', '#b09770'],
-    ['#e5d5ba', '#f7ebd5', '#c7b394', '#a38f72'],
+    ['#948076', '#b99c83', '#cfb593', '#ebd2ac'],
+    ['#876e65', '#a78774', '#bf9f80', '#e3bd95'],
+    ['#7f7473', '#a89585', '#baa995', '#e0c8a5'],
+    ['#896e63', '#b59173', '#cfa47a', '#efc798'],
   ];
-  const rowH = 16;
-  for (let row = 0; row < 4; row++) {
-    let x = (row % 2) * 8;
-    const y0 = row * rowH;
-    let stoneIdx = 0;
-    while (x < size + 8) {
-      const w = 13 + Math.floor(pxHash(row, stoneIdx, 501) * 7);
-      const h = rowH - 3;
-      const t = tones[(row * 3 + stoneIdx) % tones.length];
-      for (let dy = 1; dy <= h; dy++) {
-        for (let dx = 1; dx < w - 1; dx++) {
-          if ((dy === 1 || dy === h) && (dx === 1 || dx === w - 2)) continue;
-          const sx = (x + dx) % size;
-          const sy = (y0 + dy) % size;
-          let col = t[0];
-          if (dy <= 2 || dx <= 2) col = t[1];
-          else if (dy >= h - 1 || dx >= w - 3) col = t[2];
-          if (dy === h) col = t[3];
-          ctx.fillStyle = col;
-          ctx.fillRect(sx, sy, 1, 1);
+  for (let row = 0; row < 9; row++) {
+    const top = Math.round(row * 96 / 9), bottom = Math.round((row + 1) * 96 / 9);
+    let start = 0;
+    for (let col = 0; col < 7; col++) {
+      const end = col === 6 ? 96 : Math.round((col + 1) * 96 / 7 + 6 * pxHash(row,col,62) - 3);
+      const palette = tones[Math.floor(pxHash(row, col, 99) * tones.length)];
+      for (let i = start; i < end; i++) {
+        for (let j = top; j < bottom; j++) {
+          const x = (i + row * 7) % 96;
+          const dx = Math.min(i - start, end - 1 - i), dy = Math.min(j - top, bottom - 1 - j);
+          const moss = tileNoise(x, j, 96, 53);
+          const chip = pxHash(x, j, 73);
+          const bed = dx + dy < 2 || i === start || j === top || (Math.min(dx, dy) <= 1 && chip < 0.13);
+          const shade = j === bottom - 1 || i === end - 1 ? 0 : j === top + 1 || i === start + 1 ? 3 :
+            tileNoise(x * 2, j * 2, 96, 312) + chip * 0.25 > 0.57 ? 2 : 1;
+          ctx.fillStyle = bed ? moss > 0.67 ? '#71804c' : '#78604e' :
+            moss > 0.79 && dx + dy < 5 ? '#99a158' : palette[shade];
+          ctx.fillRect(x, j, 1, 1);
         }
       }
-      x += w;
-      stoneIdx++;
+      start = end;
     }
   }
-  return {
-    map: toTex(canvas, { repeat: true }),
-    bumpMap: makeBumpFromCanvas(canvas, { repeat: true, boost: 1.85 }),
-  };
+  return { map: toTex(canvas, { repeat: true }), bumpMap: makeBumpFromCanvas(canvas, { repeat: true }) };
 }
 
 function paintCyberSanctumPlaza() {
@@ -174,11 +162,11 @@ function paintCyberSanctumPlaza() {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const n = tileNoise(x, y, size, 709);
-      ctx.fillStyle = n > 0.62 ? '#f7fafd' : n < 0.35 ? '#d9e5f0' : '#eaf2f8';
+      ctx.fillStyle = n > 0.62 ? '#698398' : n < 0.35 ? '#465a7d' : '#577087';
       ctx.fillRect(x, y, 1, 1);
     }
   }
-  ctx.fillStyle = '#c0d3e4';
+  ctx.fillStyle = '#263455';
   ctx.fillRect(0, 0, size, 2);
   ctx.fillRect(0, 0, 2, size);
   ctx.fillStyle = '#53f3e6';
@@ -285,11 +273,11 @@ function paintOctopathWater() {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const n1 = tileNoise(x, y, size, 801);
-      const wave = Math.sin((x + y * 0.5) * 0.25 + n1 * 4.0);
-      let col = '#2dbbe6';
-      if (wave > 0.55) col = '#63e3fa';
-      else if (wave > 0.85) col = '#b8f7ff';
-      else if (wave < -0.5) col = '#1c9bcf';
+      const wave = Math.sin((x + y * 2) * Math.PI / 16 + n1 * 4.0);
+      let col = '#2196ad';
+      if (wave > 0.96) col = '#99f7ef';
+      else if (wave > 0.68) col = '#3ececb';
+      else if (wave < -0.52) col = '#1e6899';
       ctx.fillStyle = col;
       ctx.fillRect(x, y, 1, 1);
     }
@@ -315,20 +303,20 @@ function paintAshlarStone(baseTones, accentLine, seed) {
   const { canvas, ctx } = makeCanvas(size, size);
   ctx.fillStyle = baseTones[3];
   ctx.fillRect(0, 0, size, size);
-  const rowH = 16;
-  for (let row = 0; row < 4; row++) {
-    const offset = (row % 2) * 16;
-    for (let col = 0; col < 2; col++) {
-      const bx = (col * 32 + offset) % size;
+  const rowH = 8;
+  for (let row = 0; row < 8; row++) {
+    const offset = (row % 2) * 8;
+    for (let col = 0; col < 4; col++) {
+      const bx = (col * 16 + offset) % size;
       const by = row * rowH;
-      for (let dy = 1; dy < rowH - 1; dy++) {
-        for (let dx = 1; dx < 31; dx++) {
+      for (let dy = 1; dy < rowH; dy++) {
+        for (let dx = 1; dx < 16; dx++) {
           const px = (bx + dx) % size;
           const py = by + dy;
           const n = tileNoise(px, py, size, seed);
           let c = n > 0.6 ? baseTones[0] : n < 0.35 ? baseTones[2] : baseTones[1];
-          if (dy <= 2 || dx <= 2) c = baseTones[0];
-          else if (dy >= rowH - 3 || dx >= 29) c = baseTones[3];
+          if (dy === 1 || dx === 1) c = baseTones[0];
+          else if (dy === rowH - 1 || dx === 15) c = baseTones[2];
           ctx.fillStyle = c;
           ctx.fillRect(px, py, 1, 1);
         }
@@ -448,24 +436,24 @@ function paintStorybookRoof(base, highlight, midDark, deepShadow) {
   const { canvas, ctx } = makeCanvas(size, size);
   ctx.fillStyle = deepShadow;
   ctx.fillRect(0, 0, size, size);
-  const rowH = 12;
-  const tileW = 16;
-  for (let row = 0; row < 6; row++) {
+  const rowH = 8;
+  const tileW = 8;
+  for (let row = 0; row < 8; row++) {
     const y0 = row * rowH;
     const shift = (row % 2) * (tileW / 2);
-    for (let col = -1; col <= 4; col++) {
+    for (let col = -1; col <= 8; col++) {
       const x0 = col * tileW + shift;
       for (let dy = 0; dy < rowH; dy++) {
-        for (let dx = 1; dx < tileW - 1; dx++) {
+        for (let dx = 1; dx < tileW; dx++) {
           const nx = (dx - tileW / 2) / (tileW / 2);
           const bottomCurve = rowH - 1 - Math.round(nx * nx * 2.4);
           if (dy > bottomCurve) continue;
           const px = ((x0 + dx) % size + size) % size;
           const py = ((y0 + dy) % size + size) % size;
           let c = base;
-          if (dy <= 2 || dx <= 3) c = highlight;
-          else if (dy >= bottomCurve - 1) c = deepShadow;
-          else if (dy >= bottomCurve - 3 || dx >= tileW - 3) c = midDark;
+          if (dy === 1 || dx === 2) c = highlight;
+          else if (dy >= bottomCurve) c = deepShadow;
+          else if (dy >= bottomCurve - 2 || dx >= tileW - 1) c = midDark;
           ctx.fillStyle = c;
           ctx.fillRect(px, py, 1, 1);
         }
@@ -514,7 +502,7 @@ function paintClockFace() {
   }
   ctx.fillRect(31, 15, 2, 18);
   ctx.fillRect(31, 31, 14, 2);
-  ctx.fillStyle = '#d94c79';
+  ctx.fillStyle = '#a63446';
   ctx.fillRect(30, 30, 4, 4);
   return toTex(canvas, { repeat: false });
 }
@@ -608,64 +596,63 @@ function paintRoundTreeSprite(foliagePalette, fruitColor, seed, barkStyle = 'oak
   const { canvas, ctx } = makeCanvas(size, size);
   ctx.clearRect(0, 0, size, size);
 
-  // Trunk (oak warm brown OR slender white birch!)
-  for (let y = 35; y < 64; y++) {
-    const flare = y > 56 ? (y - 56) * 0.65 : 0;
-    const halfW = (barkStyle === 'birch' ? 3.2 : 4.2) + flare;
-    for (let x = Math.floor(32 - halfW); x <= Math.ceil(32 + halfW); x++) {
-      const nx = (x - 32) / halfW;
-      let col = barkStyle === 'birch' ? '#ede8dc' : '#8c5a37';
-      if (barkStyle === 'birch') {
-        if (nx > 0.35) col = '#c9c0b1';
-        if (y % 6 === 0 && pxHash(x, y, seed) > 0.55) col = '#4a443c';
-      } else {
-        if (nx < -0.35) col = '#b37a4e';
-        else if (nx > 0.35) col = '#5e3820';
-      }
-      ctx.fillStyle = col;
+  // Irregular bark stripes, flared roots and forked boughs behind
+  // individually shaded leaf clusters.
+  const bark = barkStyle === 'birch'
+    ? ['#655553', '#ad9281', '#f1d6ac', '#ffedbd']
+    : ['#3e2631', '#5d3530', '#8d4d35', '#b57544'];
+  for (let y = 30; y < 64; y++) {
+    const flare = Math.max(0, y - 55);
+    const radius = (barkStyle === 'birch' ? 2 : 3) + flare * 0.55;
+    const center = 32 + Math.sin((y + seed) * 0.24) * (64 - y) * 0.11;
+    for (let x = Math.floor(center - radius); x <= center + radius; x++) {
+      const v = (x - center) / radius;
+      let tone = v < -0.68 ? 0 : v < -0.12 ? 1 : v < 0.64 ? 2 : 3;
+      if (pxHash(x, y >> 2, seed) < 0.28) tone = Math.max(0, tone - 1);
+      if (barkStyle === 'birch' && y % 6 === 0 && v < 0.1) tone = 0;
+      ctx.fillStyle = bark[tone];
       ctx.fillRect(x, y, 1, 1);
+    }
+    if (y > 32 && y < 49) {
+      for (const dir of [-1,1]) {
+        ctx.fillStyle = bark[1];
+        ctx.fillRect(31 + Math.floor(dir * (49 - y) * 0.85), y, 3, 2);
+      }
     }
   }
 
-  const puffs = [
-    { cx: 32, cy: 28, rx: 22, ry: 16 },
-    { cx: 19, cy: 31, rx: 13, ry: 11 },
-    { cx: 45, cy: 31, rx: 13, ry: 11 },
-    { cx: 25, cy: 19, rx: 14, ry: 12 },
-    { cx: 39, cy: 18, rx: 14, ry: 12 },
-    { cx: 32, cy: 13, rx: 12, ry: 10 },
-  ];
-
-  for (let y = 2; y < 48; y++) {
-    for (let x = 3; x < 61; x++) {
-      let bestDist = 999;
-      for (const p of puffs) {
-        const dx = (x - p.cx) / p.rx;
-        const dy = (y - p.cy) / p.ry;
-        const d = dx * dx + dy * dy + (pxHash(x >> 1, y >> 1, seed) - 0.5) * 0.22;
-        if (d < bestDist) bestDist = d;
+  for (const [cx,cy,rx,ry] of [
+    [31,32,21,11], [16,33,12,9], [47,33,12,10], [20,23,14,11],
+    [43,19,11,11], [33,14,13,11], [33,29,12,9], [49,26,11,8],
+  ]) {
+    for (let y = cy - ry; y <= cy + ry; y++) {
+      for (let x = cx - rx; x <= cx + rx; x++) {
+        const dx = (x - cx) / rx, dy = (y - cy) / ry;
+        const leaves = tileNoise(x * 2, y * 2, size, seed + cx);
+        const grain = pxHash(x, y, seed + cy);
+        const d = dx * dx + dy * dy + (leaves - 0.5) * 0.54 + (grain - 0.5) * 0.18;
+        if (d > 0.9) continue;
+        const light = 0.46 + dx * 0.15 - dy * 0.38 - d * 0.24 + (30 - y) * 0.014
+          + (leaves - 0.5) * 0.52 + (grain - 0.5) * 0.18;
+        const tone = Math.max(0, Math.min(4, Math.floor(light * 5)));
+        ctx.fillStyle = foliagePalette[tone];
+        ctx.fillRect(x, y, 1, 1);
+        if (tone > 0 && grain > 0.93) {
+          ctx.fillStyle = foliagePalette[Math.min(4, tone + 1)];
+          ctx.fillRect(x - 1, y - 1, 2, 1);
+        }
       }
-      if (bestDist > 0.92) continue;
-      const shade = (32 - x) * 0.015 + (24 - y) * 0.032 + (1 - bestDist) * 0.48 + (pxHash(x, y, seed + 7) - 0.5) * 0.22;
-      let col = foliagePalette[2];
-      if (y > 37 || shade < 0.02) col = foliagePalette[0];
-      else if (shade < 0.24) col = foliagePalette[1];
-      else if (shade > 0.68) col = foliagePalette[4];
-      else if (shade > 0.44) col = foliagePalette[3];
-      if (bestDist > 0.82 && y > 26) col = foliagePalette[0];
-      ctx.fillStyle = col;
-      ctx.fillRect(x, y, 1, 1);
     }
   }
-
   if (fruitColor) {
-    const spots = [[21, 27], [35, 22], [44, 30], [28, 35], [31, 13]];
+    const spots = Array.from({ length: 9 }, (_, i) =>
+      [13 + Math.floor(pxHash(i, 1, seed) * 38), 16 + Math.floor(pxHash(i, 9, seed) * 20)]);
     for (const [fx, fy] of spots) {
       ctx.fillStyle = foliagePalette[0];
-      ctx.fillRect(fx, fy + 2, 4, 2);
+      ctx.fillRect(fx, fy + 1, 3, 2);
       ctx.fillStyle = fruitColor;
-      ctx.fillRect(fx, fy, 4, 3);
-      ctx.fillRect(fx + 1, fy - 1, 2, 5);
+      ctx.fillRect(fx, fy, 3, 2);
+      ctx.fillRect(fx + 1, fy - 1, 1, 4);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(fx + 1, fy, 1, 1);
     }
@@ -896,38 +883,41 @@ function paintBushSprite(foliagePalette, accentColor, shape = 'round') {
   return toTex(canvas, { repeat: false });
 }
 
-function paintFlowerSprite(petalColor, petalLight, centerColor) {
-  const { canvas, ctx } = makeCanvas(24, 24);
-  ctx.clearRect(0, 0, 24, 24);
-  ctx.fillStyle = '#3da34d';
-  ctx.fillRect(11, 12, 2, 12);
-  ctx.fillRect(7, 16, 4, 3);
-  ctx.fillRect(13, 15, 4, 3);
-  ctx.fillStyle = petalColor;
-  ctx.fillRect(8, 4, 8, 9);
-  ctx.fillRect(6, 6, 12, 5);
-  ctx.fillStyle = petalLight;
-  ctx.fillRect(9, 4, 5, 3);
-  ctx.fillStyle = centerColor;
-  ctx.fillRect(10, 7, 4, 3);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(10, 7, 1, 1);
-  return toTex(canvas, { repeat: false });
+function paintFlowerSprite(petal, light, heart) {
+  const { canvas, ctx } = makeCanvas(32, 32);
+  const dot = (color, x, y, w = 1, h = 1) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, w, h);
+  };
+  for (const [x, y] of [[7, 17], [24, 13], [15, 7], [19, 21]]) {
+    dot('#295836', x, y, 1, 32 - y);
+    dot('#72933c', x + 1, y, 1, 32 - y);
+    dot('#438742', x - 3, y + 6, 3, 2);
+    dot('#9fc844', x - 4, y + 5, 3, 1);
+    dot('#60a13a', x + 2, y + 4, 3, 2);
+    dot('#c3d658', x + 4, y + 3, 2, 1);
+    for (const [dx, dy] of [[0,-3],[-3,-1],[3,-1],[-2,2],[2,2]]) {
+      dot(petal, x + dx - 1, y + dy - 1, 3, 3);
+      dot(light, x + dx, y + dy - 1, 2);
+    }
+    dot(heart, x - 1, y - 1, 3, 3);
+    dot('#fff5ca', x, y - 1, 2);
+  }
+  return toTex(canvas);
 }
 
-function paintGrassTuftSprite(baseCol = '#4ac25c', tipCol = '#a9f788') {
-  const { canvas, ctx } = makeCanvas(24, 24);
-  ctx.clearRect(0, 0, 24, 24);
-  const blades = [
-    [4, 12, 2, 12], [8, 7, 2, 17], [13, 9, 2, 15], [17, 13, 2, 11],
-  ];
-  for (const [bx, by, bw, bh] of blades) {
-    ctx.fillStyle = baseCol;
-    ctx.fillRect(bx, by, bw, bh);
-    ctx.fillStyle = tipCol;
-    ctx.fillRect(bx, by - 2, bw, 4);
+function paintGrassTuftSprite(baseCol, tipCol) {
+  const { canvas, ctx } = makeCanvas(32, 32);
+  for (let i = 0; i < 23; i++) {
+    const bx = 4 + Math.floor(pxHash(i, 1, 75) * 24);
+    const length = 5 + Math.floor(pxHash(i, 1, 89) * 24);
+    for (let y = 0; y < length; y++) {
+      const f = y / length;
+      ctx.fillStyle = f < 0.25 ? '#396137' : f < 0.78 ? baseCol : tipCol;
+      ctx.fillRect(bx + Math.round((bx - 12) * f * f * 0.35), 31 - y, f < 0.72 ? 2 : 1, 1);
+    }
   }
-  return toTex(canvas, { repeat: false });
+  return toTex(canvas);
 }
 
 function paintPainterlyCloud() {
@@ -1053,11 +1043,12 @@ function paintGodRayBeam() {
 export function createPixelTextures() {
   return {
     // 6 Biome Terrain Grounds + Cliffs + Paths + Water
-    grassMeadow: paintPainterlyGrass(['#48a84a', '#5fc959', '#7be067', '#9df078', '#c6ff9c'], ['#ffe366', '#ff82ab', '#ffffff'], 11),
-    grassWoods: paintPainterlyGrass(['#2a855e', '#3ca674', '#56c78c', '#7ce3a6', '#aef7c5'], ['#7af5ec', '#ffe678', '#c8f7ff'], 22),
-    grassHarbor: paintPainterlyGrass(['#4cb866', '#69d478', '#8beb8a', '#b0f79e', '#d6ffbd'], ['#fff082', '#ff9ec4', '#8cf7ff'], 33),
+    grassMeadow: paintPainterlyGrass(['#508745', '#81b54c', '#abc953', '#cbdc68', '#e9eb83'], ['#ffe366', '#ff82ab', '#ffffff'], 11),
+    grassWoods: paintPainterlyGrass(['#1f6155', '#398963', '#67b872', '#7ce3a6', '#aef7c5'], ['#7af5ec', '#ffe678', '#c8f7ff'], 22),
+    grassHarbor: paintPainterlyGrass(['#328061', '#65b871', '#90d574', '#b0f79e', '#d6ffbd'], ['#fff082', '#ff9ec4', '#8cf7ff'], 33),
     grassHighland: paintPainterlyGrass(['#4d8f61', '#65ab74', '#85c488', '#a8db9e', '#d6f5c6'], ['#b49eff', '#ffffff', '#ffe680'], 44),
-    grassOrchard: paintPainterlyGrass(['#5ec258', '#78db65', '#99ed77', '#c2ff8f', '#e8ffb5'], ['#ff82b8', '#ffe159', '#ffffff'], 55),
+    grassOrchard: paintPainterlyGrass(['#719243', '#a5ba56', '#ccd768', '#c2ff8f', '#e8ffb5'], ['#ff82b8', '#ffe159', '#ffffff'], 55),
+    grassSanctum: paintPainterlyGrass(['#225762','#358e80','#63c4a1','#8bebc4','#bbffdc'], ['#58efef','#ffc183','#fb90aa'], 66),
     cyberPlaza: paintCyberSanctumPlaza(),
     cobblePath: paintStorybookCobble(),
     water: paintOctopathWater(),
@@ -1068,7 +1059,7 @@ export function createPixelTextures() {
     cliffCyber: paintSculptedCliff(['#45b563', '#6ad97c', '#98f296', '#c9ffb8'], ['#f5faff', '#dde8f2', '#bccede', '#8fa5ba'], true),
 
     // 5 Architectural Walls + Clock + Stained Glass + Awnings
-    abbeyStone: paintAshlarStone(['#fff9e8', '#f1e1bf', '#e0caa0', '#b59d74'], '#e5be60', 19),
+    abbeyStone: paintAshlarStone(['#fff1cc', '#e1c8a7', '#c4a290', '#a28377'], '#e5be60', 19),
     slateStone: paintAshlarStone(['#e8eff5', '#cfd9e3', '#adbccb', '#7f91a6'], '#96adc2', 29),
     cottageWall: paintOctopathCottageWall('#fcf1d8', '#53a6d8', 61),
     cottagePeach: paintOctopathCottageWall('#ffe8dc', '#52c49b', 71),
@@ -1077,28 +1068,28 @@ export function createPixelTextures() {
     stainedGlass: paintStainedGlass(),
     clockFace: paintClockFace(),
     awningCoral: paintStripedAwning('#ff6b93', '#fff8eb'),
-    awningBlue: paintStripedAwning('#46a8f5', '#fff8eb'),
-    awningMint: paintStripedAwning('#44cf9e', '#fff8eb'),
+    awningBlue: paintStripedAwning('#20679e', '#fff8eb'),
+    awningMint: paintStripedAwning('#237d78', '#fff8eb'),
     awningGold: paintStripedAwning('#f2b438', '#fff8eb'),
     bark: paintWoodBark(),
 
     // 7 Glazed Ceramic Storybook Roofs
-    roofPink: paintStorybookRoof('#ff6e99', '#ff9eb9', '#d94c79', '#a63258'),
-    roofBlue: paintStorybookRoof('#46a8f5', '#80cbff', '#2e82c9', '#1f5b94'),
+    roofPink: paintStorybookRoof('#cd3b52', '#ff794d', '#a63446', '#682244'),
+    roofBlue: paintStorybookRoof('#20679e', '#4eaac9', '#214575', '#1e244b'),
     roofGold: paintStorybookRoof('#f2b438', '#ffda78', '#c98a1e', '#945f0e'),
-    roofMint: paintStorybookRoof('#44cf9e', '#82f0c6', '#2aa379', '#1b7355'),
+    roofMint: paintStorybookRoof('#237d78', '#49b199', '#185169', '#162d51'),
     roofLavender: paintStorybookRoof('#a678f5', '#c8abff', '#7f54cc', '#573699'),
     roofTerracotta: paintStorybookRoof('#e86f4a', '#ff9b7a', '#bf4d2c', '#8c3118'),
     roofSlate: paintStorybookRoof('#5d7799', '#88a3c4', '#415775', '#2a3a52'),
 
     // 12 Distinct HD-2D Painterly Tree Species!
-    treeOak: paintRoundTreeSprite(['#2d7a3c', '#42a349', '#61c957', '#8ef073', '#c8ff99'], '#ff526c', 101, 'oak'),
-    treeSakura: paintRoundTreeSprite(['#b8517a', '#de769e', '#ff9bc0', '#ffc2d9', '#ffe8f2'], '#fff5fa', 102, 'oak'),
+    treeOak: paintRoundTreeSprite(['#153f42', '#226349', '#448b46', '#79b344', '#bfd95c'], '#ff526c', 101, 'oak'),
+    treeSakura: paintRoundTreeSprite(['#873966', '#c35477', '#f58493', '#ffb2aa', '#ffdfca'], '#fff5fa', 102, 'oak'),
     treeGold: paintRoundTreeSprite(['#a66b1c', '#d19228', '#f5bf3d', '#ffe173', '#fff6bd'], '#ff704d', 103, 'oak'),
     treeTeal: paintRoundTreeSprite(['#1d6e60', '#2d9981', '#48c4a2', '#7be8c5', '#bdfcf0'], '#7efcf5', 104, 'oak'),
     treeOrange: paintRoundTreeSprite(['#2f8543', '#49b052', '#6bd463', '#9cf07a', '#d2ff9e'], '#ffa630', 105, 'oak'),
     treeAutumnRed: paintRoundTreeSprite(['#8c2424', '#bd3c2c', '#e65b35', '#ff8c47', '#ffd166'], '#ffe36e', 106, 'oak'),
-    treeBirch: paintRoundTreeSprite(['#4c9942', '#72bf4f', '#9be063', '#c6f57a', '#ebffa6'], null, 107, 'birch'),
+    treeBirch: paintRoundTreeSprite(['#345944', '#538448', '#80ae42', '#b6d658', '#ebffa6'], null, 107, 'birch'),
     treePine: paintPineTreeSprite(['#1e4d42', '#2b6b59', '#3d8f74', '#5eb594', '#8ce0ba'], true, 108),
     treePineGreen: paintPineTreeSprite(['#1c5e3a', '#29804c', '#3ea65f', '#65cc78', '#9cf099'], false, 109),
     treeCypress: paintCypressTreeSprite(['#1f5443', '#2c735a', '#3d9674', '#5ec298', '#90e8bf'], 110),
@@ -1122,7 +1113,7 @@ export function createPixelTextures() {
     flowerPink: paintFlowerSprite('#ff8fc8', '#ffc4e2', '#ffe975'),
     flowerLavender: paintFlowerSprite('#a57dff', '#d1baff', '#fff5b8'),
     flowerWhite: paintFlowerSprite('#f2f7ff', '#ffffff', '#ffd954'),
-    grassTuft: paintGrassTuftSprite('#4ac25c', '#a9f788'),
+    grassTuft: paintGrassTuftSprite('#76ae3c', '#c6df66'),
     grassTall: paintGrassTuftSprite('#6db84b', '#f2e074'),
 
     // Sky, Holograms & Lighting Helpers

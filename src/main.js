@@ -101,7 +101,7 @@ async function bootstrap() {
       streamer.clearAllMeshes();
       await store.resetWorld();
       generator.setSeed(store.worldSeed);
-      cameraRig.glideTo(18, 23.5);
+      cameraRig.glideTo(18, 28.5);
       // Pre-build starting ring right away
       streamer.update(cameraRig.focus.x, cameraRig.focus.z, 0, 9);
     },
@@ -132,6 +132,7 @@ async function bootstrap() {
   streamer.onLocationChange = (chunkData, freshlyFormed) => {
     if (chunkData && chunkData.biomeId) {
       currentBiomeId = chunkData.biomeId;
+      lighting.setBiome(currentBiomeId);
       sound.setBiome(chunkData.biomeId);
     }
     hud.updateLocation(chunkData, freshlyFormed);
@@ -179,7 +180,7 @@ async function bootstrap() {
       }
       if (gamepad.justPressed(XBOX.X)) hud.toggleAutoCycle();
       if (gamepad.justPressed(XBOX.Y)) {
-        cameraRig.glideTo(18, 23.5);
+        cameraRig.glideTo(18, 28.5);
         gamepad.rumble(55, 0.2, 0.08);
       }
       if (gamepad.justPressed(XBOX.B)) {
@@ -200,7 +201,7 @@ async function bootstrap() {
 
     cameraRig.update(dt, (x, z) => streamer.sampleElevationAt(x, z));
 
-    // Update living world wind, distant birds & cathedral wind-chimes
+    // Update living world wind & cathedral wind-chimes
     sound.update(dt, {
       altitude: cameraRig.focus.y,
       walkSpeedNorm: cameraRig.walkSpeedNorm,
@@ -211,7 +212,8 @@ async function bootstrap() {
     builder.updateAnimatedTextures(dt);
 
     // Stream chunks around focus point (max 2 builds per frame -> no frame spikes!)
-    streamer.update(cameraRig.focus.x, cameraRig.focus.z, elapsed, 2);
+    builder.population?.updateLighting(lighting);
+    streamer.update(cameraRig.focus.x, cameraRig.focus.z, elapsed, 2, cameraRig.yaw);
 
     // Update radiant sun shadows, screen-space god rays, 3D shafts & spatial point light pool
     lighting.update(

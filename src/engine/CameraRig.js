@@ -17,14 +17,14 @@ export class CameraRig {
     this.domElement = domElement;
 
     // Start on the cobblestone village lane facing the elevated Stained-Glass Abbey Cathedral!
-    this.position = new THREE.Vector3(18.0, 2.0 + EYE_HEIGHT, 23.5);
+    this.position = new THREE.Vector3(18.0, 2.0 + EYE_HEIGHT, 28.5);
     this.targetPos = this.position.clone();
-    this.focus = new THREE.Vector3(18.0, 2.0, 23.5); // ground-level anchor for world streaming & lighting
+    this.focus = new THREE.Vector3(18.0, 2.0, 28.5); // ground-level anchor for world streaming & lighting
 
     this.yaw = 0.0;        // 0 = looking north (-Z) directly toward the Abbey!
     this.targetYaw = 0.0;
-    this.pitch = 0.08;     // gentle slightly-upward gaze toward the skyline & god rays
-    this.targetPitch = 0.08;
+    this.pitch = 0.115;     // gentle slightly-upward gaze toward the skyline & god rays
+    this.targetPitch = 0.115;
 
     this.sprintToggle = false;
     this.isWalking = false;

@@ -1,3 +1,5 @@
+import { INHABITANTS_ENABLED } from '../world/Inhabitants.js';
+
 // Procedural World Audio & Generative Step-Triggered Melodic Piano (100% Web Audio API, zero loops!)
 // - Living World Ambience: layered stereo meadow wind, canopy breeze, sunlit birds, distant abbey chimes
 // - Step-Triggered Generative Piano: every footstep composes a fresh, non-repeating melodic felt-piano
@@ -704,7 +706,7 @@ export class SoundSystem {
     const isDay = timeOfDay >= 6.0 && timeOfDay <= 19.5;
     this._birdTimer -= dt;
     if (this._birdTimer <= 0) {
-      if (isDay) this._playSunlitBird();
+      if (INHABITANTS_ENABLED && isDay) this._playSunlitBird();
       this._birdTimer = 5.5 + Math.random() * 8.5;
     }
 

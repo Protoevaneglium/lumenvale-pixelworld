@@ -241,7 +241,7 @@ export class WorldHUD {
     this.el.btnAtlas.addEventListener('click', () => this.toggleAtlas());
 
     this.el.btnHome.addEventListener('click', () => {
-      this.cameraRig.glideTo(18, 23.5);
+      this.cameraRig.glideTo(18, 28.5);
     });
 
     window.addEventListener('keydown', (e) => {

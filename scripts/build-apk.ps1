@@ -1,4 +1,9 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [switch]$Skyrail,
+    [string]$DebugKeystore
+)
+
+$ErrorActionPreference = "Stop"
 
 # Lumenvale Android APK Builder (Zero Gradle overhead — uses Android SDK build-tools directly!)
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -70,10 +75,19 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
 # 4. Link resources + manifest into APK skeleton and generate R.java
 Write-Host "==> Linking APK resources..." -ForegroundColor Yellow
+$ManifestPath = Join-Path $RepoRoot "android\AndroidManifest.xml"
+if ($Skyrail) {
+    # Keep the preview app ID so this package can coexist with the original.
+    $Manifest = [IO.File]::ReadAllText($ManifestPath)
+    $Manifest = $Manifest.Replace('package="com.lumenvale.pixelworld"', 'package="com.lumenvale.pixelworld.preview"')
+    $Manifest = $Manifest.Replace('@string/app_name', '@string/skyrail_name')
+    $ManifestPath = Join-Path $BuildDir "AndroidManifest.xml"
+    [IO.File]::WriteAllText($ManifestPath, $Manifest)
+}
 & $Aapt2 link `
     -o $UnalignedApk `
     -I $AndroidJar `
-    --manifest (Join-Path $RepoRoot "android\AndroidManifest.xml") `
+    --manifest $ManifestPath `
     --java $GenDir `
     $ResFlat
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
@@ -128,7 +142,11 @@ Write-Host "==> Aligning APK..." -ForegroundColor Yellow
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
 # 9. Sign APK with local Android debug keystore (auto-created if missing)
-$DebugKeystore = Join-Path $env:USERPROFILE ".android\debug.keystore"
+if ($DebugKeystore) {
+    $DebugKeystore = (Resolve-Path -LiteralPath $DebugKeystore).Path
+} else {
+    $DebugKeystore = Join-Path $env:USERPROFILE ".android\debug.keystore"
+}
 if (-not (Test-Path $DebugKeystore)) {
     Write-Host "==> Generating Android debug keystore..." -ForegroundColor Yellow
     New-Item -ItemType Directory -Force -Path (Split-Path $DebugKeystore) | Out-Null
