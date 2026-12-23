@@ -1,14 +1,34 @@
 # Lumenvale — 2.5D Fantasy PixelWorld (Phase 1: World Building)
 
-[![Download Android APK](https://img.shields.io/badge/Android-Download_APK_(v0.4.0)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://raw.githubusercontent.com/Protoevaneglium/lumenvale-pixelworld/7efe03eb9c8e0f562631b86062806275c3765597/releases/lumenvale-debug.apk)
+[![Download Android APK](https://img.shields.io/badge/Android-Download_APK_(v0.4.2)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://raw.githubusercontent.com/Protoevaneglium/lumenvale-pixelworld/refs/tags/v0.4.2/releases/lumenvale-debug.apk)
 
-**[Download Lumenvale Skyrail for Android](https://raw.githubusercontent.com/Protoevaneglium/lumenvale-pixelworld/7efe03eb9c8e0f562631b86062806275c3765597/releases/lumenvale-debug.apk)** · [Release notes](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/tag/v0.4.0)
+**[Download Lumenvale Skyrail v0.4.2 for Android](https://raw.githubusercontent.com/Protoevaneglium/lumenvale-pixelworld/refs/tags/v0.4.2/releases/lumenvale-debug.apk)** · [Release notes](https://github.com/Protoevaneglium/lumenvale-pixelworld/releases/tag/v0.4.2)
 
-The v0.4.0 APK updates the signed **Lumenvale Preview** app. If you have v0.3.0 installed, keep it to retain your saves. **Lumenvale Skyrail** installs alongside it and uses separate storage. Saves stay with the app that created them.
+Install v0.4.2 over **Lumenvale Skyrail** v0.4.0 or v0.4.1 to keep your saved worlds. If you have the original v0.3.0 app, keep it installed to retain its saves. Skyrail uses separate storage.
+
+APK SHA-256 `9dda0248b5d7c175d94c548bebf29e73feebc147f6267ac1b4f980bb16f3f0d7`
 
 A browser-based & Android-ready **2.5D HD-2D Fantasy PixelWorld** built with **Three.js + Vite**.
 
 Blends a **Christendom sanctuary focus**, **C.S. Lewis's Narnia**, **Zelda**, **bright positive solarpunk/cyberpunk**, and **Octopath Traveler × Super Mario** storybook charm—with procedural world generation, permanent chunk memory (`IndexedDB`), volumetric god rays, soft shadows, Xbox gamepad controls, and Android touch/APK support.
+
+## Phone graphics and heat protection · v0.4.2
+
+On Galaxy S24 phones, start with **Flagship → Smooth** for a 60 FPS target with lower graphics overhead.
+
+**Options → Graphics** lets you choose a phone tier and a mode. The game remembers your tier and the mode you last chose for each tier. On the first launch after upgrading from v0.4.1 it reselects defaults so that the old 20 or 30 FPS limit does not carry over to a Galaxy S24.
+
+| Tier | Default | Alternative | First launch on Android |
+| --- | --- | --- | --- |
+| Budget | Battery · 30 FPS | Cool · 20 FPS | Low-RAM devices or up to 4 GiB of reported RAM |
+| Mid-range | Smooth · 60 FPS | Battery · 30 FPS | Other phones |
+| Flagship | Smooth · 60 FPS | Detail · 60 FPS | Galaxy S24, S24+ and Ultra (SM-S921, SM-S926, SM-S928) or at least 10 GiB of reported RAM |
+
+These targets assume the display and Android can keep up. Smooth keeps the target when still, uses terrain contact shading and adapts the 3D resolution when frames slip. Detail adds dynamic shadows, bloom and light rays. Battery and Cool slow down to 10 and 6 FPS respectively after 2.5 seconds without movement or input, once nearby terrain is loaded. The interface stays at native resolution.
+
+The app checks Android every two seconds while open. Power saving, light heat warnings or a high heat forecast reduce visual effects and resolution. A moderate warning reduces resolution further. A severe or higher thermal status pauses the game until readings stay below severe for at least 15 seconds. Android 10 and later provide thermal status. On Android 11 and later the app also checks thermal headroom every 12 seconds where supported. Android can throttle any app independently. If your phone feels very hot or displays a heat warning, close the game and let the phone cool unplugged.
+
+Run `node --test tests/*.test.js` for the frame pacing, temperature response, graphics preferences and world tests. On-device comparisons require the same route, brightness and starting conditions.
 
 ## Skyrail · v0.4.0
 

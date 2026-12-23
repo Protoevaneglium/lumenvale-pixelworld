@@ -117,6 +117,12 @@ export class CameraRig {
     });
   }
 
+  clearInput() {
+    this.keys.clear();
+    this._dragging = false;
+    this.sprintToggle = false;
+  }
+
   resetView() {
     // Level gaze horizontally (no inversion, fixed at eye level)
     this.targetPitch = 0.06;

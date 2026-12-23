@@ -622,3 +622,59 @@ input[type='range'] {
     text-overflow: ellipsis;
   }
 }
+
+/* Avoid compositing a live background blur over each mobile HUD panel. */
+.low-power {
+  --glass-bg: rgba(20, 27, 46, 0.84);
+}
+.low-power .hud-panel,
+.low-power .hud-btn,
+.low-power .touch-stick-base,
+.low-power .controls-hint {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+#power-limit {
+  color: var(--aqua);
+}
+#power-note {
+  color: rgba(255, 249, 236, 0.82);
+  font-size: 11px;
+  line-height: 1.35;
+}
+#quality-chips .chip {
+  min-height: 32px;
+}
+.chip:disabled,
+.toggle-line:has(input:disabled) {
+  opacity: 0.64;
+  cursor: default;
+}
+#heat-pause:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-content: center;
+  background: #101625;
+  color: var(--cream);
+  padding: 28px;
+  text-align: center;
+  pointer-events: auto;
+}
+#quality-chips {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+#tier-chips .chip,
+#quality-chips .chip {
+  min-height: 36px;
+  padding-inline: 2px;
+}
+#tier-chips .chip.selected {
+  color: var(--aqua);
+  border-color: var(--aqua);
+  background: rgba(93, 241, 224, 0.14);
+}

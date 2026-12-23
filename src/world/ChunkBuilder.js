@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { planDistrict, planIsland, SkyDistrict } from './SkyDistrict.js';
 import { buildLandscape } from './Landscape.js';
+import { MobileFoliage } from './MobileFoliage.js';
 import { villageArt, kioskMap } from '../engine/VillageArt.js';
 import { createRelics } from './Relics.js';
 import { INHABITANTS_ENABLED } from './Inhabitants.js';
@@ -53,8 +54,8 @@ function createCrossedTwoCardGeometry(width = 1.0, height = 1.0) {
 // Altitude & Slope Aware Octopath x Mario Terrain Splat Shader (v3):
 // Smoothly blends grass, village cobblestones, sandy riverbanks, sculpted mountain cliffs,
 // and sunlit alpine snow-capped mountain peaks — in ONE single draw call per chunk!
-function terrainMaterial(topPair, cliffPair, pathPair, circuit, time, isCyber = false) {
-  const mat = new THREE.MeshStandardMaterial({
+function terrainMaterial(topPair, cliffPair, pathPair, circuit, time, isCyber, mobile) {
+  const mat = mobile ? new THREE.MeshLambertMaterial({ map: topPair.map, vertexColors: true }) : new THREE.MeshStandardMaterial({
     map: topPair.map,
     bumpMap: topPair.bumpMap,
     bumpScale: 0.033,
@@ -156,7 +157,8 @@ function terrainMaterial(topPair, cliffPair, pathPair, circuit, time, isCyber = 
 }
 
 export class ChunkBuilder {
-  constructor(textures) {
+  constructor(textures, mobile = false) {
+    this.mobile = mobile;
     this.tex = textures;
     this.wind = { value: 0 };
     this._initSharedAssets();
@@ -166,10 +168,10 @@ export class ChunkBuilder {
   _initSharedAssets() {
     const t = this.tex;
     const art = villageArt();
-    this.models = createRelics();
-    this.skyDistrict = new SkyDistrict();
+    this.models = createRelics(this.mobile);
+    this.skyDistrict = new SkyDistrict(this.mobile);
     const terrain = (top, cliff, path, cyber = false) =>
-      terrainMaterial(top, cliff, path, art.circuit, this.wind, cyber);
+      terrainMaterial(top, cliff, path, art.circuit, this.wind, cyber, this.mobile);
 
     // 6 Biome Terrain Materials
     this.terrainMats = {
@@ -192,6 +194,11 @@ export class ChunkBuilder {
       emissive: new THREE.Color('#27b3e0'),
       emissiveIntensity: 0.09,
     });
+    if (this.mobile) {
+      this.waterMat = new THREE.MeshLambertMaterial({
+        map: t.water.map, transparent: true, opacity: 0.87, emissive: '#27b3e0', emissiveIntensity: 0.09,
+      });
+    }
     this.waterMat.onBeforeCompile = shader => {
       shader.vertexShader = 'attribute float depthBelow; varying float vDepth;\n' +
         shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vDepth = depthBelow;');
@@ -363,6 +370,20 @@ export class ChunkBuilder {
       }),
     };
 
+    if (this.mobile) {
+      this.foliage = new MobileFoliage(this.mats, this.wind);
+      for (const [name, mat] of Object.entries(this.mats)) {
+        if (mat.transparent && mat.side === THREE.DoubleSide) mat.forceSinglePass = true;
+        if (!mat.isMeshStandardMaterial) continue;
+        // Keep emissive glass and neon. Avoid per-pixel specular and bump
+        // calculations on the phone's small 3D surface.
+        const { map, color, side, emissive, emissiveIntensity, emissiveMap, alphaTest, transparent, opacity } = mat;
+        this.mats[name] = new THREE.MeshLambertMaterial({
+          map, color, side, emissive, emissiveIntensity, emissiveMap, alphaTest, transparent, opacity,
+        });
+      }
+    }
+
     // Matching alphaTest shadow depth materials for all 12 tree species!
     const treeTexMap = {
       oak: t.treeOak,
@@ -504,12 +525,16 @@ export class ChunkBuilder {
     const animables = [];
     const lightAnchors = [];
     const shaftMeshes = [];
+    const details = [];
 
     const scenery = buildLandscape(chunkData, seed);
     this._buildSculptedTerrain(scenery, group, disposables);
-    this._buildPainterlyTrees(scenery, group);
-    this._buildBushes(scenery, group);
-    this._buildFlowers(scenery, group);
+    if (this.mobile) this.foliage.build(scenery, group, disposables);
+    else {
+      this._buildPainterlyTrees(scenery, group);
+      this._buildBushes(scenery, group);
+      this._buildFlowers(scenery, group);
+    }
 
     for (const st of chunkData.structures) {
       this._buildStructure(
@@ -528,6 +553,9 @@ export class ChunkBuilder {
 
     for (const pr of scenery.props) {
       const prop = this._buildProp(pr, pr.lx, pr.y, pr.lz, originX + pr.lx, originZ + pr.lz, group, animables, lightAnchors);
+      if (this.mobile && !['lamppost', 'solarTree', 'relay', 'kiosk', 'lanternPost'].includes(pr.type)) {
+        details.push(prop);
+      }
       if (pr.type === 'kiosk') {
         const map = kioskMap(scenery, pr);
         const glass = new THREE.MeshBasicMaterial({ map, color: new THREE.Color(1.5, 1.5, 1.5) });
@@ -538,8 +566,6 @@ export class ChunkBuilder {
         disposables.push(map, glass);
       }
     }
-
-    this._batchArchitecture(group, animables);
 
     const plan = planDistrict(chunkData, generator);
     const islandHeight = planIsland(chunkData, seed);
@@ -553,12 +579,31 @@ export class ChunkBuilder {
       animables.push({ kind: 'island', obj: island, baseY: islandHeight, phase: originX });
     }
 
+    const moving = new Set([...animables.map(a => a.obj), ...shaftMeshes]);
+    // Keep small props independently cullable. Landmarks and street lights
+    // retain their silhouettes across the entire loaded area.
+    this._batchArchitecture(group, new Set([...moving, ...details]));
+    if (this.mobile) {
+      // Chunk roots never move. Freeze static branches only, so carriages,
+      // sails and shafts still inherit their animated parents' transforms.
+      group.updateMatrixWorld(true);
+      const freeze = obj => {
+        if (moving.has(obj)) return;
+        obj.matrixAutoUpdate = obj.matrixWorldAutoUpdate = false;
+        for (const child of obj.children) freeze(child);
+      };
+      freeze(group);
+      group.traverse(obj => {
+        if (obj.isSprite || obj.name === 'dial') details.push(obj);
+      });
+    }
     return {
       key: `${chunkData.cx},${chunkData.cz}`,
       cx: chunkData.cx,
       cz: chunkData.cz,
       data: chunkData,
       pathMask: scenery.pathMask,
+      details,
       animatePopulation: this.population?.build(scenery, seed, group, disposables),
       group,
       disposables,
@@ -575,15 +620,15 @@ export class ChunkBuilder {
 
   // Reuse one instance buffer per repeated static part. Never fold a
   // moving child (sails, smoke, etc.) into its building's transform.
-  _batchArchitecture(group, animables) {
-    const moving = new Set(animables.map(a => a.obj));
+  _batchArchitecture(group, moving) {
     const buckets = new Map();
     const gather = parent => {
       for (const child of parent.children) {
         if (moving.has(child)) continue;
         if (child.isGroup) gather(child);
-        if (child.geometry !== this.geoms.unitBox || child.isInstancedMesh) continue;
-        const key = [child.material.id, child.castShadow, child.receiveShadow].join(':');
+        if (!child.isMesh || child.isInstancedMesh || child.material.transparent) continue;
+        if (!this.mobile && child.geometry !== this.geoms.unitBox) continue;
+        const key = [child.geometry.id, child.material.id, child.castShadow, child.receiveShadow].join(':');
         if (!buckets.has(key)) buckets.set(key, []);
         buckets.get(key).push(child);
       }
@@ -680,6 +725,15 @@ export class ChunkBuilder {
     if (hasWater) {
       // Use the same grid and diagonal as the land, so foam hugs the bank.
       const water = this.geoms.waterPlane.clone();
+      if (this.mobile) {
+        // Entirely dry triangles are hidden by land, even along shorelines.
+        const wet = [];
+        for (let i = 0; i < indices.length; i += 3) {
+          const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+          if (Math.min(heights[a], heights[b], heights[c]) < WATER_LEVEL) wet.push(a, b, c);
+        }
+        water.setIndex(wet);
+      }
       water.setAttribute('depthBelow', new THREE.Float32BufferAttribute(heights.map(y => WATER_LEVEL - y), 1));
       disposables.push(water);
       const waterMesh = new THREE.Mesh(water, this.waterMat);

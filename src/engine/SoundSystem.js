@@ -77,7 +77,9 @@ const BIOME_HARMONIES = {
 };
 
 export class SoundSystem {
-  constructor() {
+  constructor(mobile = false) {
+    this.mobile = mobile;
+    this.paused = false;
     this.ctx = null;
     this.initialized = false;
     this.muted = false;
@@ -104,15 +106,30 @@ export class SoundSystem {
   }
 
   unlock() {
+    if (this.paused || this.muted) return;
     if (!this.initialized) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: this.mobile ? 'balanced' : 'interactive' });
       this._buildGraph();
       this.initialized = true;
       if (this.onStateChange) this.onStateChange(this);
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.masterVolume > 0 && this.ctx?.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
+  setPaused(paused) {
+    this.paused = paused;
+    this._syncPlayback();
+  }
+
+  _syncPlayback() {
+    if (!this.ctx || this.ctx.state === 'closed') return;
+    if (this.paused || this.muted || this.masterVolume === 0) {
+      this.ctx.suspend().catch(() => {});
+    } else {
       this.ctx.resume().catch(() => {});
     }
   }
@@ -124,6 +141,7 @@ export class SoundSystem {
       this.masterGain.gain.cancelScheduledValues(now);
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, now, 0.08);
     }
+    this._syncPlayback();
     if (this.onStateChange) this.onStateChange(this);
   }
 
@@ -137,10 +155,12 @@ export class SoundSystem {
   }
 
   setVolume(val) {
+    const silent = this.masterVolume === 0;
     this.masterVolume = Math.max(0, Math.min(1, val));
     if (this.masterGain && this.ctx && !this.muted) {
       this.masterGain.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.06);
     }
+    if (silent !== (this.masterVolume === 0)) this._syncPlayback();
   }
 
   setBiome(biomeId) {
@@ -170,7 +190,7 @@ export class SoundSystem {
 
     // Lush Stereo Cathedral / Meadow Reverb (procedural stereo impulse response)
     this.reverb = ctx.createConvolver();
-    this.reverb.buffer = this._createReverbImpulse(3.2, 2.6);
+    this.reverb.buffer = this._createReverbImpulse(this.mobile ? 1.25 : 3.2, 2.6);
     this.reverbGain = ctx.createGain();
     this.reverbGain.gain.value = 0.52;
     this.reverb.connect(this.reverbGain);
@@ -275,7 +295,7 @@ export class SoundSystem {
 
   // Synthesize a single warm, intimate Felt Piano note (soft hammers + warm overtones)
   _playFeltPianoNote(midi, velocity = 0.5, duration = 2.8, pan = 0, delaySec = 0) {
-    if (!this.ctx || this.muted) return;
+    if (!this.ctx || this.muted || this.paused || this.masterVolume === 0) return;
     const ctx = this.ctx;
     const t0 = ctx.currentTime + delaySec;
     const freq = midiToFreq(midi);
@@ -369,7 +389,7 @@ export class SoundSystem {
   // 'dirt'  -> dry granular earth crunch + warm gritty pebble scuffle
   // 'water' -> sparkling shallow brook splash + delicate crystal bubble droplets
   _playSurfaceFootstep(surface = 'grass', intensity = 1.0) {
-    if (!this.ctx || this.muted) return;
+    if (!this.ctx || this.muted || this.paused || this.masterVolume === 0) return;
     const ctx = this.ctx;
     const t0 = ctx.currentTime;
     const vol = Math.max(0.55, Math.min(1.25, intensity));
@@ -531,7 +551,7 @@ export class SoundSystem {
   // Called on EVERY footstep! Plays surface-specific footstep SFX + composes a fresh melodic piano gesture
   onStep(surface = 'grass', biomeId = null, speedNorm = 1.0) {
     if (!this.initialized) this.unlock();
-    if (!this.ctx || this.muted) return;
+    if (!this.ctx || this.muted || this.paused || this.masterVolume === 0) return;
 
     if (biomeId) this.setBiome(biomeId);
     this._playSurfaceFootstep(surface, 0.78 + Math.min(0.45, speedNorm * 0.35));
@@ -624,7 +644,7 @@ export class SoundSystem {
 
   // Subtle occasional sunlit bird chirp (daytime) or soft bell/wind-chime
   _playSunlitBird() {
-    if (!this.ctx || this.muted) return;
+    if (!this.ctx || this.muted || this.paused || this.masterVolume === 0) return;
     const ctx = this.ctx;
     const t0 = ctx.currentTime;
     const baseFreq = 2300 + Math.random() * 1100;
@@ -657,7 +677,7 @@ export class SoundSystem {
   }
 
   _playDistantChime() {
-    if (!this.ctx || this.muted) return;
+    if (!this.ctx || this.muted || this.paused || this.masterVolume === 0) return;
     const harmony = BIOME_HARMONIES[this.currentBiome] || BIOME_HARMONIES.ABBEY_MEADOW;
     const scale = harmony.scale;
     const midi = scale[Math.floor(Math.random() * scale.length)] + 12;
@@ -681,7 +701,7 @@ export class SoundSystem {
 
   update(dt, { altitude = 2.0, walkSpeedNorm = 0, timeOfDay = 9.5 } = {}) {
     this.timeOfDay = timeOfDay;
-    if (!this.initialized || !this.ctx || this.muted) return;
+    if (!this.initialized || !this.ctx || this.muted || this.paused || this.masterVolume === 0) return;
 
     this._windPhase += dt;
     const now = this.ctx.currentTime;

@@ -2,6 +2,7 @@ import './style.css';
 import * as THREE from 'three';
 import { createPixelTextures } from './engine/PixelTextures.js';
 import { LightingSystem } from './engine/LightingSystem.js';
+import { FramePacer, PowerBudget } from './engine/PowerBudget.js';
 import { CameraRig } from './engine/CameraRig.js';
 import { GamepadManager, XBOX } from './engine/GamepadManager.js';
 import { TouchControls, isTouchDevice } from './engine/TouchControls.js';
@@ -16,14 +17,22 @@ async function bootstrap() {
   const canvas = document.getElementById('world-canvas');
   const hudRoot = document.getElementById('hud-root');
 
-  // 1. High-Performance WebGL2 Renderer tuned for 60–120 FPS & ACES Radiant Lighting
+  const native = window.LumenvaleNative;
+  const isMobile = !!native || /android|iphone|ipad|mobile/i.test(navigator.userAgent) || isTouchDevice();
+  const preferenceKey = isMobile ? 'lumenvale.mobile.graphics' : 'lumenvale.desktop.graphics';
+  let preference;
+  try { preference = localStorage.getItem(preferenceKey); } catch { /* Private browsing */ }
+  const power = new PowerBudget(isMobile, preference, native?.getDeviceTier?.());
+  const readPower = () => power.sample(native?.getThermalStatus?.() ?? 0,
+    native?.isPowerSaveMode?.() ?? false, performance.now());
+  readPower();
+
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
-    powerPreference: 'high-performance',
+    antialias: !isMobile,
+    powerPreference: isMobile ? 'low-power' : 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.info.autoReset = false;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -48,22 +57,27 @@ async function bootstrap() {
 
   // 5. Procedural Generator, 2.5D Chunk Builder & World Streamer
   const generator = new ChunkGenerator(store.worldSeed);
-  const builder = new ChunkBuilder(textures);
+  const builder = new ChunkBuilder(textures, isMobile);
   const streamer = new WorldStreamer(scene, store, generator, builder);
 
-  // 6. Cutting-Edge Radiant Lighting System (Sun Shadows, Volumetric God Rays, Bloom, Spatial Light Pool)
-  const lighting = new LightingSystem(renderer, scene, camera, textures);
-
-  // Auto-select silky mobile-friendly 60/120Hz profile on Android/touch GPUs (still toggleable in Studio!)
-  const isMobile = /android|iphone|ipad|mobile/i.test(navigator.userAgent) || isTouchDevice();
-  if (isMobile) {
-    lighting.setQuality('balanced');
+  const lighting = new LightingSystem(renderer, scene, camera, textures, isMobile);
+  const appEl = document.getElementById('app');
+  let profile;
+  function applyBudget() {
+    profile = power.profile;
+    lighting.setQuality(profile, appEl.clientWidth, appEl.clientHeight);
+    // The existing glow sprites carry the lanterns when bloom is off.
+    builder.glowWarmMat.opacity = profile.post ? 0.38 : 0.72;
+    builder.glowCyanMat.opacity = profile.post ? 0.45 : 0.76;
+    streamer.setViewRadius(profile.radius);
+    document.body.classList.toggle('low-power', !profile.post);
   }
+  applyBudget();
 
   // 7. Eye-Level FPS Camera Rig, Procedural World Audio, Xbox Gamepad & Android Touch
   const cameraRig = new CameraRig(camera, canvas);
   const gamepad = new GamepadManager();
-  const sound = new SoundSystem();
+  const sound = new SoundSystem(isMobile);
   let currentBiomeId = 'ABBEY_MEADOW';
 
   // Unlock Web Audio cleanly on the first user gesture (mouse, keyboard, or touch)
@@ -78,14 +92,11 @@ async function bootstrap() {
     sound.onStep(info.surface, info.biomeId || currentBiomeId, cameraRig.walkSpeedNorm);
   };
 
-  const appEl = document.getElementById('app');
-
   const syncViewportSize = () => {
     const w = appEl.clientWidth || window.innerWidth;
     const h = appEl.clientHeight || window.innerHeight;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
     lighting.resize(w, h);
   };
 
@@ -96,14 +107,22 @@ async function bootstrap() {
     streamer,
     cameraRig,
     sound,
+    power,
+    onQualityChange: (choice, tier) => {
+      if (tier) power.selectTier(tier);
+      else power.selectMode(choice);
+      try { localStorage.setItem(preferenceKey, power.serialize()); } catch { /* Storage unavailable */ }
+      applyBudget();
+      hud.updateBudget();
+      wake();
+    },
     onViewportResize: syncViewportSize,
     onResetWorld: async () => {
       streamer.clearAllMeshes();
       await store.resetWorld();
       generator.setSeed(store.worldSeed);
       cameraRig.glideTo(18, 28.5);
-      // Pre-build starting ring right away
-      streamer.update(cameraRig.focus.x, cameraRig.focus.z, 0, 9);
+      streamer.update(cameraRig.focus.x, cameraRig.focus.z, 0, isMobile ? 1 : 9);
     },
   });
 
@@ -113,12 +132,6 @@ async function bootstrap() {
     hud.updateSoundStatus(s.muted);
   };
   hud.updateSoundStatus(false);
-
-  if (isMobile) {
-    // Sync quality chip highlight in Studio to Balanced 120Hz on mobile
-    const chips = hudRoot.querySelectorAll('#quality-chips .chip');
-    chips.forEach((c) => c.classList.toggle('selected', c.dataset.quality === 'balanced'));
-  }
 
   gamepad.onConnectionChange = (connected, label) => {
     hud.setGamepadStatus(connected, label);
@@ -141,30 +154,100 @@ async function bootstrap() {
     }
   };
 
-  // Pre-stream the initial 3x3 origin sanctuary synchronously so frame 1 is instantly lush & radiant!
-  streamer.update(cameraRig.focus.x, cameraRig.focus.z, 0, 9);
+  // Start with the current terrain. Stream neighbours incrementally on phones.
+  if (!power.paused) streamer.update(cameraRig.focus.x, cameraRig.focus.z, 0, isMobile ? 1 : 9);
 
   // Resize handler (handles browser resizes + Landscape/Portrait orientation switches!)
   window.addEventListener('resize', syncViewportSize);
   window.addEventListener('orientationchange', () => setTimeout(syncViewportSize, 120));
 
-  // Expose debug handle for inspection
-  window.__LUMENVALE__ = { scene, camera, renderer, store, streamer, lighting, cameraRig, gamepad, sound };
+  window.__LUMENVALE__ = { scene, camera, renderer, store, streamer, lighting, cameraRig, gamepad, sound, power };
 
-  // 9. Silky 60–120 FPS Main Loop
-  const clock = new THREE.Clock();
-  let fpsAccum = 0;
-  let fpsFrames = 0;
-  let hudTimer = 0;
+  const pacer = new FramePacer();
+  let elapsed = 0, fpsFrames = 0, hudTimer = 0;
+  let raf = null, idleTimer = null, powerTimer = null;
+  let background = native?.isPaused?.() ?? false;
+  let lastInput = performance.now();
+  let running = null;
 
-  function animate() {
-    requestAnimationFrame(animate);
+  function queueFrame() {
+    idleTimer = null;
+    if (running && raf === null) raf = requestAnimationFrame(animate);
+  }
 
-    const rawDt = clock.getDelta();
-    const dt = Math.min(rawDt, 0.05);
-    const elapsed = clock.elapsedTime;
+  function wake() {
+    lastInput = performance.now();
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      queueFrame();
+    }
+  }
+  for (const event of ['pointerdown', 'touchstart', 'keydown', 'input', 'gamepadconnected']) {
+    window.addEventListener(event, wake, { capture: true, passive: true });
+  }
 
-    // Poll Xbox / Standard Gamepad input (zero overhead if none connected)
+  function syncRunning() {
+    const next = !document.hidden && !background && !power.paused;
+    if (next === running) return;
+    running = next;
+    sound.setPaused(!running);
+    pacer.reset();
+    power.resetWindow();
+    fpsFrames = hudTimer = 0;
+    if (running) {
+      lastInput = performance.now();
+      renderer.shadowMap.needsUpdate = true;
+      queueFrame();
+    } else {
+      cancelAnimationFrame(raf);
+      clearTimeout(idleTimer);
+      raf = idleTimer = null;
+      cameraRig.clearInput();
+      touchControls.reset();
+    }
+  }
+
+  function checkPower() {
+    if (!readPower()) return;
+    if (!power.paused) applyBudget();
+    hud.updateBudget();
+    syncRunning();
+  }
+
+  function syncVisibility() {
+    clearInterval(powerTimer);
+    if (!document.hidden && !background && native?.getThermalStatus) {
+      checkPower();
+      // Keep a slow recovery check even while critical heat has stopped drawing.
+      powerTimer = setInterval(checkPower, 2000);
+    }
+    syncRunning();
+  }
+  document.addEventListener('visibilitychange', syncVisibility);
+  window.addEventListener('lumenvale-pause', () => { background = true; syncVisibility(); });
+  window.addEventListener('lumenvale-resume', () => { background = false; syncVisibility(); });
+
+  function animate(now) {
+    raf = null;
+    if (!running) return;
+    const idle = profile.idle < profile.fps && now - lastInput >= 2500 &&
+      !cameraRig.isWalking && !streamer.pendingQueue.length;
+    const fps = idle ? profile.idle : profile.fps;
+    const rawDt = pacer.tick(now, fps);
+    if (rawDt === null) {
+      queueFrame();
+      return;
+    }
+    if (power.observeFrame(rawDt)) {
+      applyBudget();
+      hud.updateBudget();
+    }
+
+    // Cap a long stall without slowing wind, daylight or walking at low FPS.
+    const dt = Math.min(rawDt, idle ? 0.2 : Math.max(0.0667, 1 / fps));
+    elapsed += dt;
+
+    // Only sample controls on frames that will actually be drawn.
     if (gamepad.poll()) {
       if (Math.abs(gamepad.leftStick.x) > 0.1 || Math.abs(gamepad.leftStick.y) > 0.1) {
         sound.unlock();
@@ -199,7 +282,12 @@ async function bootstrap() {
     // Apply Android / Mobile Touch thumbstick & non-inverted FPS look drag
     cameraRig.applyTouch(touchControls, dt);
 
+    const oldYaw = cameraRig.yaw, oldPitch = cameraRig.pitch;
     cameraRig.update(dt, (x, z) => streamer.sampleElevationAt(x, z));
+
+    if (cameraRig.isWalking || Math.abs(oldYaw - cameraRig.yaw) + Math.abs(oldPitch - cameraRig.pitch) > 0.0001) {
+      lastInput = now;
+    }
 
     // Update living world wind & cathedral wind-chimes
     sound.update(dt, {
@@ -211,9 +299,9 @@ async function bootstrap() {
     // Gently shimmer Octopath HD-2D crystal water
     builder.updateAnimatedTextures(dt);
 
-    // Stream chunks around focus point (max 2 builds per frame -> no frame spikes!)
+    // Bound the cost of generating new terrain while walking.
     builder.population?.updateLighting(lighting);
-    streamer.update(cameraRig.focus.x, cameraRig.focus.z, elapsed, 2, cameraRig.yaw);
+    streamer.update(cameraRig.focus.x, cameraRig.focus.z, elapsed, isMobile ? 1 : 2, cameraRig.yaw);
 
     // Update radiant sun shadows, screen-space god rays, 3D shafts & spatial point light pool
     lighting.update(
@@ -226,24 +314,24 @@ async function bootstrap() {
       builder.mats.lightShaftCyan
     );
 
+    renderer.info.reset();
     lighting.render();
 
-    // Update FPS & telemetry every 0.3s
-    if (rawDt > 0) {
-      fpsAccum += 1 / rawDt;
-      fpsFrames++;
-    }
+    if (rawDt > 0) fpsFrames++;
     hudTimer += rawDt;
-    if (hudTimer >= 0.3) {
-      const avgFps = fpsFrames > 0 ? fpsAccum / fpsFrames : 60;
-      hud.updateTelemetry(avgFps, renderer.info.render.calls);
-      fpsAccum = 0;
-      fpsFrames = 0;
-      hudTimer = 0;
+    if (hudTimer >= 0.75) {
+      hud.updateTelemetry(fpsFrames / hudTimer, renderer.info.render.calls);
+      fpsFrames = hudTimer = 0;
+    }
+    if (idle && profile.idle < profile.fps && now - lastInput >= 2500) {
+      // Sleep through most of the idle interval. Touch wakes the next refresh.
+      idleTimer = setTimeout(queueFrame, Math.max(0, pacer.next - performance.now() - 18));
+    } else {
+      queueFrame();
     }
   }
 
-  animate();
+  syncVisibility();
 }
 
 bootstrap();

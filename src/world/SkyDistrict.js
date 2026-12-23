@@ -85,7 +85,7 @@ function carriage({ box, round }) {
 }
 
 // Staggered glass blocks, planted terraces and a luminous transmitter mast.
-function tower({ box, round, ring, gem }, variant) {
+function tower({ box, round, ring, gem, pane }, variant, mobile) {
   const accent = [mint, rose, honey][variant];
   const rng = createRng(123 + variant);
   round(steel, 0, -3, 0, 4.55, 1.68, 3.5);
@@ -107,8 +107,16 @@ function tower({ box, round, ring, gem }, variant) {
       for (let j = 0; j < h - 1; j++) {
         const tint = rng() < 0.37 ? (j % 3 ? honey : mint) : '#6283a5';
         const length = w * (0.22 + rng() * 0.45);
-        box(tint, x + (rng() - 0.5) * (w * 0.79 - length), j, z + s * (edge + 0.06), length, 0.24, 0.045);
-        box(j % 3 ? '#719bba' : accent, x + s * (edge + 0.06), j, z, 0.045, 0.14, w * 0.72);
+        const wx = x + (rng() - 0.5) * (w * 0.79 - length);
+        const side = j % 3 ? '#719bba' : accent;
+        // Distant window strips only need the outward face.
+        if (mobile) {
+          pane(tint, wx, j, z + s * (edge + 0.08), length, 0.24, s > 0 ? 0 : Math.PI);
+          pane(side, x + s * (edge + 0.08), j, z, w * 0.72, 0.14, s * Math.PI / 2);
+        } else {
+          box(tint, wx, j, z + s * (edge + 0.06), length, 0.24, 0.045);
+          box(side, x + s * (edge + 0.06), j, z, 0.045, 0.14, w * 0.72);
+        }
       }
     }
     box(pearl, x, h - 0.87, z, w + 0.26, 0.4, w + 0.26);
@@ -129,10 +137,11 @@ function tower({ box, round, ring, gem }, variant) {
 }
 
 export class SkyDistrict {
-  constructor() {
-    this.track = model('Skyrail', viaduct);
+  constructor(mobile = false) {
+    this.mobile = mobile;
+    this.track = model('Skyrail', viaduct, mobile);
     this.car = model('Carriage', carriage);
-    this.towers = [0,1,2].map(i => model('Sky garden', parts => tower(parts, i)));
+    this.towers = [0,1,2].map(i => model('Sky garden', parts => tower(parts, i, mobile), mobile));
     for (const asset of [this.track, this.car, ...this.towers]) {
       for (const mesh of asset.children) {
         // Keep the high skyline visible through the low valley mist.
@@ -160,12 +169,27 @@ export class SkyDistrict {
     for (let train = 0; train < 2; train++) {
       const pivot = new THREE.Group();
       district.add(pivot);
-      for (let i = 0; i < 3; i++) {
-        const car = this.car.clone();
-        const a = -i * 5.14 / radius;
-        car.position.set(Math.sin(a) * radius, 0, Math.cos(a) * radius);
-        car.rotation.y = a;
-        pivot.add(car);
+      if (this.mobile) {
+        // All cars share one pivot. Submit the three copies together for
+        // each material and leave the pivot free to orbit.
+        for (const part of this.car.children) {
+          const cars = new THREE.InstancedMesh(part.geometry, part.material, 3);
+          for (let i = 0; i < 3; i++) {
+            const a = -i * 5.14 / radius;
+            const matrix = new THREE.Matrix4().makeRotationY(a);
+            matrix.setPosition(Math.sin(a) * radius, 0, Math.cos(a) * radius);
+            cars.setMatrixAt(i, matrix);
+          }
+          pivot.add(cars);
+        }
+      } else {
+        for (let i = 0; i < 3; i++) {
+          const car = this.car.clone();
+          const a = -i * 5.14 / radius;
+          car.position.set(Math.sin(a) * radius, 0, Math.cos(a) * radius);
+          car.rotation.y = a;
+          pivot.add(car);
+        }
       }
       animables.push({ kind: 'spinY', obj: pivot, phase: train * Math.PI - 0.8, speed: 0.19 });
     }

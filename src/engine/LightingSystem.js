@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { createSkyline } from './Skyline.js';
+import { pixelRatio } from './PowerBudget.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
-// Lightweight Screen-Space Volumetric Crepuscular God Rays Shader
-// Runs fast enough for 60-120 FPS while creating dreamy warm fantasy sun shafts
+// Screen-space rays are reserved for profiles that use postprocessing.
 const VolumetricGodRaysShader = {
   uniforms: {
     tDiffuse: { value: null },
@@ -165,6 +165,8 @@ const SkyDomeShader = {
       shade = mix(shade, mix(uHorizonColor, uSunColor, 0.5), peak.b * (0.55 + 0.42 * peak.g));
       col = mix(col, shade, peak.a * smoothstep(-0.12, 0.14, h));
       gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
     }
   `,
 };
@@ -279,11 +281,12 @@ const TIME_KEYS = [
 ];
 
 export class LightingSystem {
-  constructor(renderer, scene, camera, textures) {
+  constructor(renderer, scene, camera, textures, mobile) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
     this.tex = textures;
+    this.mobile = mobile;
 
     this.timeOfDay = 9.5; // Warm Radiant Golden Morning
     this.autoCycle = false;
@@ -302,8 +305,7 @@ export class LightingSystem {
     this._setupLights();
     this._setupSkyAndClouds();
     this._setupDustMotes();
-    this._setupSpatialLightPool(8);
-    this._setupPostProcessing();
+    this._setupSpatialLightPool(mobile ? 1 : 8);
 
     this.applyTimeOfDay(this.timeOfDay);
   }
@@ -350,6 +352,8 @@ export class LightingSystem {
     });
     this.skyMat.uniforms.uSkyline = { value: createSkyline() };
     this.skyDome = new THREE.Mesh(skyGeom, this.skyMat);
+    // Draw after opaque terrain so early depth testing can skip covered sky.
+    this.skyDome.renderOrder = 10;
     this.scene.add(this.skyDome);
 
     // Painterly Mario x Octopath plump storybook clouds drifting across the sky!
@@ -425,7 +429,7 @@ export class LightingSystem {
     this.lightPool = [];
     for (let i = 0; i < poolSize; i++) {
       const pl = new THREE.PointLight(0xffd57a, 0, 16, 1.6);
-      pl.castShadow = false; // shadow-free pooled local lights stay 120 FPS fast!
+      pl.castShadow = false;
       this.scene.add(pl);
       this.lightPool.push({
         light: pl,
@@ -451,32 +455,31 @@ export class LightingSystem {
 
     // Volumetric Crepuscular God Rays pass
     this.godRaysPass = new ShaderPass(VolumetricGodRaysShader);
+    this.godRaysPass.uniforms.uSunColor.value.copy(this.sunLight.color);
     this.composer.addPass(this.godRaysPass);
 
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
   }
 
-  setQuality(preset) {
-    this.lite = preset === 'lite';
-    if (preset === 'ultra') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-      this._resizeShadowMap(2048);
-      this.bloomPass.enabled = this.bloomEnabled && !this.lite;
-      this.godRaysPass.enabled = this.godRaysEnabled;
-    } else if (preset === 'balanced') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-      this._resizeShadowMap(1024);
-      this.bloomPass.enabled = this.bloomEnabled && !this.lite;
-      this.godRaysPass.enabled = this.godRaysEnabled;
-    } else {
-      // cozy-lite (maximum FPS on integrated GPUs)
-      this.renderer.setPixelRatio(1);
-      this._resizeShadowMap(1024);
-      this.bloomPass.enabled = false;
-      this.godRaysPass.enabled = this.godRaysEnabled;
+  setQuality(profile, width, height) {
+    this.profile = profile;
+    // Smooth uses contact shading baked into the terrain. Skip both the
+    // depth pass and per-fragment shadow filtering for these profiles.
+    this.renderer.shadowMap.enabled = this.sunLight.castShadow = profile.shadow > 0;
+    if (profile.shadow) this._resizeShadowMap(profile.shadow);
+    this.renderer.shadowMap.autoUpdate = !this.mobile && profile.post;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.nextShadow = 0;
+    this.motes.geometry.setDrawRange(0, profile.post ? this.motePhases.length : 96);
+    if (!profile.post && this.composer) {
+      // Free the full-size HDR buffers and the bloom pyramid when stepping down.
+      for (const pass of this.composer.passes) pass.dispose();
+      this.composer.dispose();
+      this.composer = this.bloomPass = this.godRaysPass = this.renderPass = this.outputPass = null;
     }
-    this.resize(window.innerWidth, window.innerHeight);
+    this.resize(width, height);
+    if (profile.post && !this.composer) this._setupPostProcessing();
   }
 
   _resizeShadowMap(size) {
@@ -489,8 +492,13 @@ export class LightingSystem {
   }
 
   resize(width, height) {
-    this.composer.setPixelRatio(this.renderer.getPixelRatio());
-    this.composer.setSize(width, height);
+    if (!this.profile || width < 1 || height < 1) return;
+    const ratio = pixelRatio(this.profile, width, height, window.devicePixelRatio);
+    this.renderer.setDrawingBufferSize(width, height, ratio);
+    if (this.composer) {
+      this.composer.setPixelRatio(ratio);
+      this.composer.setSize(width, height);
+    }
   }
 
   applyTimeOfDay(hour) {
@@ -553,7 +561,7 @@ export class LightingSystem {
 
     // Volumetric God Rays uniforms
     this._baseRayIntensity = lerp(k0.rayInt, k1.rayInt);
-    this.godRaysPass.uniforms.uSunColor.value.copy(this.sunLight.color);
+    if (this.godRaysPass) this.godRaysPass.uniforms.uSunColor.value.copy(this.sunLight.color);
     this._lampBoost = lerp(k0.lampBoost, k1.lampBoost);
     this._shaftOpacity = lerp(k0.shaftOpacity, k1.shaftOpacity) * 0.48;
   }
@@ -581,7 +589,49 @@ export class LightingSystem {
       .copy(this.sunLight.target.position)
       .addScaledVector(this._sunDir, 68);
 
-    // Project Sun into Screen-Space for Volumetric Crepuscular God Rays
+    // Reuse the previous shadow texture between updates on mobile. Refresh
+    // faster when moving through the world or changing the sun direction.
+    if (this.sunLight.castShadow && !this.renderer.shadowMap.autoUpdate && elapsed >= this.nextShadow) {
+      const moving = snapX !== this.shadowX || snapZ !== this.shadowZ || this.shadowHour !== this.timeOfDay;
+      if (moving || elapsed >= this.lastShadow + 1) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.shadowX = snapX;
+        this.shadowZ = snapZ;
+        this.shadowHour = this.timeOfDay;
+        this.lastShadow = elapsed;
+      }
+      this.nextShadow = elapsed + (this.profile.post ? 0.125 : 0.25);
+    }
+    if (this.composer) this._updateScreenRays();
+
+    // Retain local lantern shafts and glow sprites without a fullscreen pass.
+    const strength = this.godRaysEnabled ? this.godRayStrength : 0;
+    if (shaftWarmMat) shaftWarmMat.opacity = this._shaftOpacity * strength;
+    if (shaftCyanMat) shaftCyanMat.opacity = (this._shaftOpacity * 0.85 + 0.05) * strength;
+    const tiltZ = -this._sunDir.x * 0.42;
+    const tiltX = this._sunDir.z * 0.28;
+    for (const s of shaftMeshes) {
+      s.rotation.z = tiltZ;
+      s.rotation.x = tiltX;
+    }
+
+    this.moteMat.color.lerp(this.moteTint, Math.min(1, dt * 1.8));
+    this.motes.position.set(focusPoint.x, focusPoint.y - 1, focusPoint.z);
+    const posAttr = this.motes.geometry.attributes.position;
+    for (let i = 0; i < this.motes.geometry.drawRange.count; i++) {
+      const ph = this.motePhases[i];
+      posAttr.array[i * 3] = this.moteBasePos[i * 3] + Math.sin(elapsed * 0.45 + ph) * 1.4;
+      posAttr.array[i * 3 + 1] =
+        THREE.MathUtils.euclideanModulo(this.moteBasePos[i * 3 + 1] - this.moteFall * elapsed, 16)
+          + Math.sin(elapsed * 0.8 + ph) * 0.85;
+      posAttr.array[i * 3 + 2] = this.moteBasePos[i * 3 + 2] + Math.cos(elapsed * 0.4 + ph) * 1.4;
+    }
+    posAttr.needsUpdate = true;
+    this.moteMat.opacity = THREE.MathUtils.clamp(0.45 + this._lampBoost * 0.3, 0.4, 0.92);
+    this._updateSpatialLightPool(dt, focusPoint, lightAnchors);
+  }
+
+  _updateScreenRays() {
     this.camera.updateMatrixWorld();
     this._sunWorldPos.copy(this.camera.position).addScaledVector(this._sunDir, 220);
     this._sunNdc.copy(this._sunWorldPos).project(this.camera);
@@ -597,40 +647,7 @@ export class LightingSystem {
     this.godRaysPass.uniforms.uIntensity.value = this.godRaysEnabled
       ? this._baseRayIntensity * this.godRayStrength * facing * offscreenFade
       : 0;
-    // Keep pass enabled so Octopath tilt-shift diorama lens & vignette remain active even if rays are dialed to 0
-    this.godRaysPass.enabled = true;
-    this.bloomPass.enabled = this.bloomEnabled && !this.lite;
-
-    // Update 3D Spatial Volumetric Shafts opacity & subtle sun alignment
-    const strength = this.godRaysEnabled ? this.godRayStrength : 0;
-    if (shaftWarmMat) shaftWarmMat.opacity = this._shaftOpacity * strength;
-    if (shaftCyanMat) shaftCyanMat.opacity = (this._shaftOpacity * 0.85 + 0.05) * strength;
-    if (shaftMeshes && shaftMeshes.length) {
-      const tiltZ = -this._sunDir.x * 0.42;
-      const tiltX = this._sunDir.z * 0.28;
-      for (const s of shaftMeshes) {
-        s.rotation.z = tiltZ;
-        s.rotation.x = tiltX;
-      }
-    }
-
-    // Animate golden floating dust motes around focusPoint
-    this.moteMat.color.lerp(this.moteTint, Math.min(1, dt * 1.8));
-    this.motes.position.set(focusPoint.x, focusPoint.y - 1, focusPoint.z);
-    const posAttr = this.motes.geometry.attributes.position;
-    for (let i = 0; i < this.motePhases.length; i++) {
-      const ph = this.motePhases[i];
-      posAttr.array[i * 3] = this.moteBasePos[i * 3] + Math.sin(elapsed * 0.45 + ph) * 1.4;
-      posAttr.array[i * 3 + 1] =
-        THREE.MathUtils.euclideanModulo(this.moteBasePos[i * 3 + 1] - this.moteFall * elapsed, 16)
-          + Math.sin(elapsed * 0.8 + ph * 1.7) * 0.85;
-      posAttr.array[i * 3 + 2] = this.moteBasePos[i * 3 + 2] + Math.cos(elapsed * 0.4 + ph) * 1.4;
-    }
-    posAttr.needsUpdate = true;
-    this.moteMat.opacity = THREE.MathUtils.clamp(0.45 + this._lampBoost * 0.3, 0.4, 0.92);
-
-    // Update Spatial Point Light Pool (assign closest 8 active landmarks/lamps to real PointLights!)
-    this._updateSpatialLightPool(dt, focusPoint, lightAnchors);
+    this.bloomPass.enabled = this.bloomEnabled;
   }
 
   _updateSpatialLightPool(dt, focusPoint, anchors) {
@@ -641,19 +658,31 @@ export class LightingSystem {
       return;
     }
 
-    // Rank anchors by distance to camera focus point
-    const scored = anchors.map((a) => {
-      const dx = a.x - focusPoint.x;
-      const dz = a.z - focusPoint.z;
-      return { anchor: a, distSq: dx * dx + dz * dz };
-    });
-    scored.sort((a, b) => a.distSq - b.distSq);
+    // Keep just the closest lights. Reuse the pool slots instead of
+    // allocating and sorting a fresh list every frame.
+    for (const slot of this.lightPool) {
+      slot.anchor = null;
+      slot.distanceSq = 42 * 42;
+    }
+    for (const a of anchors) {
+      let anchor = a;
+      let distanceSq = (a.x - focusPoint.x) ** 2 + (a.z - focusPoint.z) ** 2;
+      for (const slot of this.lightPool) {
+        if (distanceSq >= slot.distanceSq) continue;
+        const previous = slot.anchor, previousDistance = slot.distanceSq;
+        slot.anchor = anchor;
+        slot.distanceSq = distanceSq;
+        if (!previous) break;
+        anchor = previous;
+        distanceSq = previousDistance;
+      }
+    }
 
     const smooth = Math.min(1, dt * 6.5);
     for (let i = 0; i < this.lightPool.length; i++) {
       const slot = this.lightPool[i];
-      if (i < scored.length && scored[i].distSq < 42 * 42) {
-        const a = scored[i].anchor;
+      if (slot.anchor) {
+        const a = slot.anchor;
         slot.light.position.lerp(slot.targetPos.set(a.x, a.y, a.z), smooth);
         slot.targetColor.setHex(a.color);
         slot.light.color.lerp(slot.targetColor, smooth);
@@ -667,6 +696,7 @@ export class LightingSystem {
   }
 
   render() {
-    this.composer.render();
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 }

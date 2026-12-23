@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Group } from 'three';
+import { Group, Matrix4 } from 'three';
 import { ChunkGenerator, CHUNK_GRID, CHUNK_WORLD_SIZE } from '../src/world/ChunkGenerator.js';
 import { BIOMES } from '../src/world/Biomes.js';
 import { WorldStore } from '../src/world/WorldStore.js';
@@ -87,6 +87,36 @@ test('skyrail plans are stable and the two trains keep their spacing as the worl
   assert.ok(!streamer.activeChunks.has('0,-1'));
   streamer.update(18, 28, 5, 9);
   assert.equal(streamer.activeChunks.get('0,-1').animables[0].obj.rotation.y, angle);
+});
+
+test('mobile skyrail keeps every carriage transform and reduces the distant tower geometry', () => {
+  const g = new ChunkGenerator(seed);
+  const plan = planDistrict(g.generate(0, -1), g);
+  const desktop = new SkyDistrict(false), phone = new SkyDistrict(true);
+  const trains = [], batches = [];
+  desktop.build(plan, new Group(), trains);
+  phone.build(plan, new Group(), batches);
+  assert.equal(batches.length, trains.length);
+  for (const [index, pivot] of batches.entries()) {
+    const original = trains[index];
+    assert.equal(pivot.phase, original.phase);
+    assert.equal(pivot.speed, original.speed);
+    for (const part of pivot.obj.children) {
+      assert.ok(part.isInstancedMesh);
+      assert.equal(part.count, original.obj.children.length);
+      for (let i = 0; i < part.count; i++) {
+        const car = original.obj.children[i];
+        car.updateMatrix();
+        const matrix = new Matrix4();
+        part.getMatrixAt(i, matrix);
+        assert.ok(matrix.elements.every((v, j) => Math.abs(v - car.matrix.elements[j]) < 1e-5));
+      }
+    }
+  }
+  const vertices = tower => tower.children.reduce((n, mesh) => n + mesh.geometry.attributes.position.count, 0);
+  for (const [i, tower] of phone.towers.entries()) {
+    assert.ok(vertices(tower) < vertices(desktop.towers[i]));
+  }
 });
 
 test('sampled settlements, waterfronts and optional wildlife routes obey their site constraints', () => {

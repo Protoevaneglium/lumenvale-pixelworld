@@ -6,7 +6,7 @@ export const mint = '#25fff0', rose = '#ff3799', honey = '#ffce62', ivory = '#ff
 
 // Build each multi-part model just once. Opaque and self-lit pieces share
 // separate vertex-coloured meshes so even ornate props take only two draws.
-export function model(name, sculpt) {
+export function model(name, sculpt, mobile = false) {
   const pieces = [[], []];
   function part(geom, color, x, y, z, rx = 0, ry = 0, rz = 0) {
     const lit = color === mint || color === honey || color === rose;
@@ -23,10 +23,13 @@ export function model(name, sculpt) {
   const round = (color, x, y, z, r, base, h, sides = 8, ...rotation) =>
     part(new THREE.CylinderGeometry(r, base, h, sides), color, x, y, z, ...rotation);
   const ring = (color, x, y, z, r, tube, ...rotation) =>
-    part(new THREE.TorusGeometry(r, tube, 5, r > 10 ? 96 : 24), color, x, y, z, ...rotation);
+    part(new THREE.TorusGeometry(r, tube, mobile ? 3 : 5, r > 10 ? (mobile ? 64 : 96) : (mobile ? 14 : 24)),
+      color, x, y, z, ...rotation);
+  const pane = (color, x, y, z, w, h, yaw) =>
+    part(new THREE.PlaneGeometry(w, h), color, x, y, z, 0, yaw);
   const gem = (color, x, y, z, rx, ry = rx, rz = rx) =>
     part(new THREE.OctahedronGeometry(1).scale(rx, ry, rz), color, x, y, z);
-  sculpt({ box, round, ring, gem });
+  sculpt({ box, round, ring, gem, pane });
   const result = new THREE.Group();
   result.name = name;
   pieces.forEach((bucket, i) => {
@@ -279,9 +282,9 @@ function spring({ round, ring, gem }) {
   }
 }
 
-export function createRelics() {
+export function createRelics(mobile) {
   const models = Object.fromEntries(Object.entries({ lantern, relay, flowerCart, apiary, ruin, island, dial, spring, kiosk, solarTree })
-    .map(([name, sculpt]) => [name, model(name, sculpt)]));
+    .map(([name, sculpt]) => [name, model(name, sculpt, mobile)]));
   for (const stock of ['bread', 'fruit', 'crystals']) models[stock] = model(stock, parts => goods(parts, stock));
   return models;
 }

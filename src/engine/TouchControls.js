@@ -171,6 +171,14 @@ export class TouchControls {
     this._syncVisibility();
   }
 
+  reset() {
+    this._stickTouchId = null;
+    this._canvasTouches.clear();
+    this.moveX = this.moveY = this.orbitDeltaX = this.orbitDeltaY = 0;
+    this.boost = false;
+    this.stickKnob.style.transform = 'translate(0px, 0px)';
+  }
+
   _syncVisibility() {
     this.layer.classList.toggle('visible', this.enabled && !this.hiddenForGamepad);
   }

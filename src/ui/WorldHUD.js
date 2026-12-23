@@ -1,3 +1,4 @@
+import { tiers } from '../engine/PowerBudget.js';
 import { BIOMES } from '../world/Biomes.js';
 import { CHUNK_WORLD_SIZE } from '../world/ChunkGenerator.js';
 
@@ -10,7 +11,7 @@ function formatClock(hour) {
 }
 
 export class WorldHUD {
-  constructor(rootEl, { lighting, store, streamer, cameraRig, sound, onResetWorld, onViewportResize }) {
+  constructor(rootEl, { lighting, store, streamer, cameraRig, sound, power, onQualityChange, onResetWorld, onViewportResize }) {
     this.root = rootEl;
     this.lighting = lighting;
     this.store = store;
@@ -22,19 +23,22 @@ export class WorldHUD {
 
     this.optionsOpen = false;
     this.atlasOpen = false;
-    this.quality = 'ultra';
+    this.power = power;
+    this.onQualityChange = onQualityChange;
     this.orientationMode = 'auto';
     this._atlasCells = [];
     this._timePresets = [6.3, 9.5, 17.6, 21.0];
     this._presetIdx = 1;
 
     this._renderDOM();
+    this.updateBudget();
     this._bindEvents();
     this._restoreOrientation();
   }
 
   _renderDOM() {
     this.root.innerHTML = `
+      <div id="heat-pause" role="alert" hidden>Game paused due to heat. Close the app and let your phone cool.</div>
       <div class="hud-panel place-card">
         <div class="place-header">
           <span class="biome-dot" id="hud-biome-dot"></span>
@@ -77,6 +81,17 @@ export class WorldHUD {
             <span>OPTIONS</span>
             <span id="hud-clock">9:30 AM</span>
           </div>
+
+          <div class="control-group">
+            <div class="control-row"><span>Graphics</span><span id="power-limit"></span></div>
+            ${this.power.mobile ? `<div class="chip-grid-3" id="tier-chips" role="group" aria-label="Phone tier">
+              ${Object.entries(tiers).map(([id, tier]) =>
+                `<button class="chip" data-tier="${id}">${tier.label}</button>`).join('')}
+            </div>` : ''}
+            <div id="quality-chips" role="group" aria-label="Graphics preference"></div>
+            <div id="power-note"></div>
+          </div>
+          <div class="options-divider"></div>
 
           <div class="control-group">
             <div class="control-row"><span>Screen Orientation</span></div>
@@ -122,7 +137,7 @@ export class WorldHUD {
 
           <div class="control-group">
             <div class="control-row">
-              <span>Volumetric God Rays</span>
+              <span id="ray-label">Volumetric God Rays</span>
               <span id="lbl-rays">100%</span>
             </div>
             <input type="range" id="rng-rays" min="0" max="1.6" step="0.05" value="1.0" />
@@ -134,15 +149,6 @@ export class WorldHUD {
           </label>
 
           <div class="options-divider"></div>
-
-          <div class="control-group">
-            <div class="control-row"><span>Performance Preset</span></div>
-            <div class="chip-grid-3" id="quality-chips">
-              <button class="chip selected" data-quality="ultra">Ultra</button>
-              <button class="chip" data-quality="balanced">120Hz</button>
-              <button class="chip" data-quality="lite">Cozy</button>
-            </div>
-          </div>
 
           <div class="control-group">
             <div class="control-row"><span>Stream Radius</span></div>
@@ -313,12 +319,13 @@ export class WorldHUD {
       this.lighting.bloomEnabled = e.target.checked;
     });
 
-    this.root.querySelectorAll('#quality-chips .chip').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.root.querySelectorAll('#quality-chips .chip').forEach((c) => c.classList.remove('selected'));
-        btn.classList.add('selected');
-        this.lighting.setQuality(btn.dataset.quality);
-      });
+    this.root.querySelector('#tier-chips')?.addEventListener('click', e => {
+      const tier = e.target.closest('button')?.dataset.tier;
+      if (tier) this.onQualityChange(null, tier);
+    });
+    this.root.querySelector('#quality-chips').addEventListener('click', e => {
+      const mode = e.target.closest('button')?.dataset.quality;
+      if (mode) this.onQualityChange(mode);
     });
 
     this.root.querySelectorAll('#radius-chips .chip').forEach((btn) => {
@@ -480,6 +487,43 @@ export class WorldHUD {
   toggleAutoCycle() {
     this.lighting.autoCycle = !this.lighting.autoCycle;
     this.el.chkCycle.checked = this.lighting.autoCycle;
+  }
+
+  updateBudget() {
+    const { choice, tier, options, profile, paused, limited, thermal, load, mobile } = this.power;
+    this.root.querySelector('#heat-pause').hidden = !paused;
+    this.root.querySelector('#power-limit').textContent = paused ? 'Paused' : `${profile.fps} FPS target`;
+    const note = this.root.querySelector('#power-note');
+    if (thermal) note.textContent = 'Heat protection is active.';
+    else if (limited) note.textContent = 'Android power saving is on.';
+    else if (load) note.textContent = 'Resolution reduced to keep motion smooth.';
+    else if (profile.idle < profile.fps) note.textContent = `Drops to ${profile.idle} FPS when still to save power.`;
+    else if (profile.post) note.textContent = 'Bloom and sun rays use more power.';
+    else note.textContent = 'Adaptive resolution keeps movement smooth.';
+    for (const chip of this.root.querySelectorAll('#tier-chips .chip')) {
+      const selected = chip.dataset.tier === tier;
+      chip.classList.toggle('selected', selected);
+      chip.setAttribute('aria-pressed', String(selected));
+      chip.disabled = paused;
+    }
+    const modes = this.root.querySelector('#quality-chips');
+    if (this.renderedOptions !== options) {
+      modes.innerHTML = Object.entries(options).map(([id, mode]) =>
+        `<button class="chip" data-quality="${id}">${mode.label}${mobile ? ' · ' + mode.fps + ' FPS' : ''}</button>`).join('');
+      this.renderedOptions = options;
+    }
+    this.root.querySelector('#ray-label').textContent = profile.post ? 'Volumetric God Rays' : 'Light shafts';
+    this.el.chkBloom.disabled = !profile.post;
+    this.el.chkBloom.checked = profile.post && this.lighting.bloomEnabled;
+    for (const chip of this.root.querySelectorAll('#quality-chips .chip')) {
+      chip.classList.toggle('selected', chip.dataset.quality === choice);
+      chip.setAttribute('aria-pressed', String(chip.dataset.quality === choice));
+      chip.disabled = paused;
+    }
+    for (const chip of this.root.querySelectorAll('#radius-chips .chip')) {
+      chip.classList.toggle('selected', Number(chip.dataset.radius) === this.streamer.viewRadius);
+      chip.disabled = limited || load > 0;
+    }
   }
 
   updateSoundStatus(muted) {

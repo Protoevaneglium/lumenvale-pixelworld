@@ -6,8 +6,7 @@ import { chunkKey } from './WorldStore.js';
 // - Checks WorldStore first: if a place was ever formed before, it pulls it
 //   straight from permanent memory so it is 100% identical forever.
 // - If never visited, procedurally generates it once and commits it to WorldStore.
-// - Unloads far GPU meshes cleanly so FPS stays locked at 60–120 FPS while
-//   keeping every formed place remembered forever.
+// - Drop distant meshes without losing their saved terrain.
 
 export class WorldStreamer {
   constructor(scene, worldStore, chunkGenerator, chunkBuilder) {
@@ -17,16 +16,19 @@ export class WorldStreamer {
     this.builder = chunkBuilder;
 
     this.activeChunks = new Map(); // key -> builtChunk
-    this.viewRadius = 2; // 5x5 chunks = 160x160 world units active simultaneously
+    this.viewRadius = 2;
     this.currentCenter = { cx: null, cz: null };
     this.pendingQueue = [];
-    this.pendingSet = new Set();
+    this.lightAnchors = [];
+    this.shafts = [];
     this.lastEvent = null;
     this.onLocationChange = null;
   }
 
   setViewRadius(r) {
-    this.viewRadius = Math.max(1, Math.min(4, r));
+    const radius = Math.max(1, Math.min(4, r));
+    if (radius === this.viewRadius) return;
+    this.viewRadius = radius;
     this.currentCenter.cx = null; // trigger refresh
   }
 
@@ -40,7 +42,8 @@ export class WorldStreamer {
   update(focusX, focusZ, elapsed, maxBuildsPerFrame = 2, yaw = 0) {
     const { cx, cz } = this.worldToChunk(focusX, focusZ);
 
-    if (cx !== this.currentCenter.cx || cz !== this.currentCenter.cz) {
+    const moved = cx !== this.currentCenter.cx || cz !== this.currentCenter.cz;
+    if (moved) {
       this.currentCenter.cx = cx;
       this.currentCenter.cz = cz;
       this._reconcileWindow(cx, cz);
@@ -56,7 +59,6 @@ export class WorldStreamer {
     while (this.pendingQueue.length > 0 && built < maxBuildsPerFrame) {
       const target = this.pendingQueue.shift();
       const key = chunkKey(target.cx, target.cz);
-      this.pendingSet.delete(key);
 
       if (this.activeChunks.has(key)) continue;
       // Skip if camera already moved out of range
@@ -85,8 +87,25 @@ export class WorldStreamer {
       }
     }
 
+    // Light and shaft references only change as chunks enter or leave.
+    if (moved || built) {
+      this.lightAnchors.length = this.shafts.length = 0;
+      for (const chunk of this.activeChunks.values()) {
+        if (chunk.lightAnchors) this.lightAnchors.push(...chunk.lightAnchors);
+        if (chunk.shaftMeshes) this.shafts.push(...chunk.shaftMeshes);
+      }
+    }
     // Animate windmills, waterwheels, lighthouse beams, crystals, holograms & chimney smoke!
     for (const chunk of this.activeChunks.values()) {
+      if (chunk.details?.length && (chunk.lastX !== focusX || chunk.lastZ !== focusZ)) {
+        chunk.lastX = focusX;
+        chunk.lastZ = focusZ;
+        for (const item of chunk.details) {
+          const pos = item.matrixWorld.elements;
+          const distanceSq = (pos[12] - focusX) ** 2 + (pos[14] - focusZ) ** 2;
+          item.visible = distanceSq < 32 * 32;
+        }
+      }
       chunk.animatePopulation?.(elapsed, yaw);
       for (const a of chunk.animables) {
         if (a.kind === 'island') {
@@ -119,13 +138,14 @@ export class WorldStreamer {
   }
 
   _reconcileWindow(centerX, centerZ) {
+    this.pendingQueue.length = 0;
     const needed = [];
     for (let dz = -this.viewRadius; dz <= this.viewRadius; dz++) {
       for (let dx = -this.viewRadius; dx <= this.viewRadius; dx++) {
         const cx = centerX + dx;
         const cz = centerZ + dz;
         const key = chunkKey(cx, cz);
-        if (!this.activeChunks.has(key) && !this.pendingSet.has(key)) {
+        if (!this.activeChunks.has(key)) {
           needed.push({ cx, cz, distSq: dx * dx + dz * dz });
         }
       }
@@ -134,11 +154,10 @@ export class WorldStreamer {
     needed.sort((a, b) => a.distSq - b.distSq);
     for (const item of needed) {
       this.pendingQueue.push(item);
-      this.pendingSet.add(chunkKey(item.cx, item.cz));
     }
 
-    // Unload distant GPU chunks (keep 1 chunk hysteresis buffer to avoid thrashing)
-    const unloadDist = this.viewRadius + 1;
+    // A 3x3 budget must also hold after moving or reducing the radius.
+    const unloadDist = this.viewRadius === 1 ? 1 : this.viewRadius + 1;
     for (const [key, chunk] of this.activeChunks.entries()) {
       if (
         Math.abs(chunk.cx - centerX) > unloadDist ||
@@ -152,19 +171,11 @@ export class WorldStreamer {
   }
 
   getAllActiveLightAnchors() {
-    const out = [];
-    for (const chunk of this.activeChunks.values()) {
-      for (const a of chunk.lightAnchors) out.push(a);
-    }
-    return out;
+    return this.lightAnchors;
   }
 
   getAllActiveShafts() {
-    const out = [];
-    for (const chunk of this.activeChunks.values()) {
-      for (const s of chunk.shaftMeshes) out.push(s);
-    }
-    return out;
+    return this.shafts;
   }
 
   // Match the terrain triangles used for foliage and walkers.
@@ -208,8 +219,8 @@ export class WorldStreamer {
       chunk.dispose();
     }
     this.activeChunks.clear();
+    this.lightAnchors.length = this.shafts.length = 0;
     this.pendingQueue.length = 0;
-    this.pendingSet.clear();
     this.currentCenter = { cx: null, cz: null };
   }
 }
